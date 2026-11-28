@@ -156,11 +156,14 @@ menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
     "menu/page_size": 9
     schema_list:
       - schema: terra_pinyin   # 地球拼音
+      - schema: pinyin_tones   # 拼音聲調, see below
       # everything else commented out
 #+end_src
 
-Only *terra_pinyin* is active. Every other schema below stays on disk
-and comes back by uncommenting its line.
+*terra_pinyin* (Hanzi) and *pinyin_tones* (toned pinyin romanization)
+are active. Switch between them with the Rime schema menu (=F4= or
+=Ctrl+`=). Every other schema below stays on disk and comes back by
+uncommenting its line.
 
 ** terra_pinyin customizations (=terra_pinyin.custom.yaml=)
 - Uses the extended dictionary =terra_pinyin.extended=, which imports
@@ -175,6 +178,64 @@ and comes back by uncommenting its line.
   (defaults to simplified), punctuation style, emoji.
 
 Current saved option state (=user.yaml=): simplification on, full-shape on.
+The =full_shape= switch has =reset: 1= so terra always comes back
+full-width after you use pinyin_tones, which forces half-width.
+
+** pinyin_tones (toned pinyin romanization, Rime version of =zh-pinyin-vi=)
+A Rime schema that types Hanyu Pinyin *romanization* with tone marks,
+using the same =; / , .= tone keys as terra_pinyin and the m17n
+=zh-pinyin-vi= method. Source files live in this repo under =rime/=;
+copies are installed in =~/.local/share/fcitx5/rime/=.
+
+| Input        | Output     | Notes                                       |
+|--------------+------------+---------------------------------------------|
+| =ma;= =ma/= =ma,= =ma.= | mā má mǎ mà | commits as soon as the tone key is typed |
+| =ma= + =1=–=5= | mā … ma  | toneless: menu is always in tone order, 5 = neutral |
+| =zhong;guo/= | zhōngguó   | syllables run together                      |
+| =xi,huan5=   | xǐhuan     | neutral tone through the menu               |
+| =lv.= =nv,=  | lǜ nǚ      | =v= for ü                                   |
+| =eh/= =er.=  | ế èr       |                                             |
+| =n,= =ng.= =hm= | ň ǹg hm…  | syllabic nasals                             |
+| =Bei,jing;=  | Běijīng    | capitalize the first letter                 |
+| =ma.,=       | mà,        | keys that aren't part of a syllable go to the app as ASCII |
+
+=-=, =<= and =\= also work for tones 1, 3 and 4, as in terra_pinyin.
+Use ='= to split ambiguous syllables (=xi'an;= → xiān).
+
+How it works:
+- *Dictionary*: =rime/gen_pinyin_tones.py= reads every syllable code from
+  =/usr/share/rime-data/terra_pinyin.dict.yaml= (=zhong1=, =lv4=, …),
+  adds m/n/ng/hm/hng, and writes all five tones of each base syllable,
+  plus capitalized twins, to =pinyin_tones.dict.yaml= (~4,250 entries).
+  Weights go down with the tone number, so the toneless menu is always
+  in tone order.
+- *Speller*: copies terra_pinyin's tone algebra
+  (=xlit 1234 -/<\= and derives for =; , .=) and its key bindings that
+  stop =-= and =.= from paging the menu.
+- *Commit on tone*: =table_translator= plus
+  =speller/auto_select= with =auto_select_pattern: ^[A-Za-z]+[-;/<,\\.]$=.
+  =script_translator= ignores =auto_select=, which leaves =ma.,= stuck in
+  the preedit; that's why the schema uses a table translator.
+- *Half-width*: Rime's =full_shape= option is shared across schemas and
+  would turn output into =ｍā=, so the schema resets it to off.
+
+Regenerate and redeploy after changes:
+#+begin_src bash
+  cd ~/.local/src/repos/Setup/rime
+  python3 gen_pinyin_tones.py > pinyin_tones.dict.yaml
+  cp pinyin_tones.schema.yaml pinyin_tones.dict.yaml ~/.local/share/fcitx5/rime/
+  rime_deployer --build ~/.local/share/fcitx5/rime /usr/share/rime-data \
+    ~/.local/share/fcitx5/rime/build
+  fcitx5-remote -r
+#+end_src
+
+Compared with m17n =zh-pinyin-vi=:
+- Same tone keys, same commit-on-tone feel, and no custom m17n build needed.
+- Adds the neutral tone, capitals, syllabic nasals and a toneless menu.
+- Doesn't support the =j/s/r/f= letter tones: in Rime those letters are
+  also initials, so =mas= would be ambiguous.
+- It's a Rime schema, so it's reached through the Rime IM (schema menu)
+  rather than being its own entry in the fcitx5 group.
 
 ** Other schemas kept on disk
 | Schema                     | Purpose                                                         | Dictionary                |
@@ -210,8 +271,10 @@ The =; / , .= keys were added recently ("Try terra-pinyin tones for
 pinyin-vi") to match terra_pinyin's symbol tone keys. Vowels come from
 the stock =(zh pinyin)= map.
 
-The Rime schemas =pinyin_telex= and =lumen_pinyin= cover the same need;
-m17n's advantage is that it is small and has no candidate window.
+The Rime schema =pinyin_tones= (see the Rime section) now does the same
+job with the same =; / , .= keys. The older =pinyin_telex= and
+=lumen_pinyin= schemas are close too. m17n's remaining advantages are
+the =j/s/r/f= letter tones and its own slot in the fcitx5 group.
 
 ** Built from source
 None of the m17n stack is packaged here. All three repos live in
@@ -266,7 +329,9 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 
 * Open questions / TODO
 - [ ] Rename groups by purpose; decide whether "Secondary" is still needed.
-- [ ] Decide between m17n =zh-pinyin-vi= and Rime =pinyin_telex= / =lumen_pinyin= for romanization.
+- [ ] Use Rime =pinyin_tones= for a while; if it holds up, drop the
+  m17n source build (and =pinyin_telex= / =lumen_pinyin=).
+- [ ] =pinyin_tones=: consider a dedicated neutral-tone key.
 - [ ] Try =fcitx5-lotus= against Bamboo, or uninstall it.
 - [ ] Should =nom_viet= go back into =schema_list=?
 - [ ] Move the Rime user dir and fcitx5 config into the dotfiles repo (see [[file:dotfiles.org][dotfiles.org]]).
