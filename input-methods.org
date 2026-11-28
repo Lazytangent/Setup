@@ -120,9 +120,111 @@ in =conf/classicui.conf= (theme: FluentDark-solid).
 Bamboo is the main way to type Vietnamese in Latin script and is the
 default IM in three of the four groups.
 
-- Config: none written yet, so it runs on defaults (Telex). Settings
-  saved from =fcitx5-configtool= go to =~/.config/fcitx5/conf/bamboo.conf=.
+- Config: none written yet, so it runs on defaults (Telex).
 - Typing: Telex, e.g. =tieesng Vieejt= → /tiếng Việt/.
+
+Notes below are from the fcitx5-bamboo source at tag 1.0.11 (commit
+=fb02a24=), the version pacman installs.
+
+** How it works
+=libbamboo.so= has two parts. A small C++ addon talks to fcitx5 (key
+events, preedit, commit, tray menus), and the Vietnamese logic is the Go
+library =bamboo-core=, built into the same =.so= and called through cgo.
+For each key press (=src/bamboo.cpp=, =BambooState::keyEvent=):
+
+#+begin_example
+key → EngineProcessKeyEvent(sym, state)   (Go)
+    → EnginePullCommit()   → commitString()   finished word
+    → EnginePullPreedit()  → inline text      word in progress (underlined)
+#+end_example
+
+An input method is a table that maps each key to a rule
+(=bamboo-core/input_method_def.go=). Telex:
+
+| Key       | Rule          | Meaning                           |
+|-----------+---------------+-----------------------------------|
+| s f r x j | =DauSac= etc. | sắc, huyền, hỏi, ngã, nặng        |
+| z         | =XoaDauThanh= | remove the tone                   |
+| a e o     | =A_Â= etc.    | turn a/e/o in the word into â/ê/ô |
+| w         | =UOA_ƯƠĂ=     | u/o/a → ư/ơ/ă                     |
+| d         | =D_Đ=         | d → đ                             |
+
+The rule syntax: =X_Y= changes a letter already in the word, =__y=
+inserts a letter (Telex 2 maps =]= to =__ư=), and =DauX= sets a tone.
+
+Bamboo works on one word at a time and never shows a candidate list,
+because a key sequence has exactly one result. It recomposes the word
+after every key. Space, punctuation, a digit or Tab ends the word and
+commits it. If the result isn't a valid Vietnamese syllable (checked
+against =vietnamese.cm.dict= when =SpellCheck= is on), it commits the
+raw keys instead. That's why English words come out unchanged with
+Telex on.
+
+Built-in input methods: Telex, VNI, VIQR, Microsoft layout, Telex 2,
+Telex + VNI, Telex + VNI + VIQR, VNI Bàn phím tiếng Pháp, Telex W, and
+=Custom= (your own table, see below).
+
+** Configuration (user files only)
+Bamboo reads only fcitx's standard paths, which check the home
+directory first, so no root or system files are needed. The package
+installs nothing under =/etc=.
+
+| File                                              | What                                            |
+|---------------------------------------------------+-------------------------------------------------|
+| =~/.config/fcitx5/conf/bamboo.conf=               | Main options                                    |
+| =~/.config/fcitx5/conf/bamboo-custom-keymap.conf= | Key table for =InputMethod=Custom=              |
+| =~/.config/fcitx5/conf/bamboo-macro-<IM>.conf=    | Macros, one file per IM (e.g. =...-Telex.conf=) |
+| =~/.local/share/fcitx5/bamboo/vietnamese.cm.dict= | Optional: overrides the spell-check word list   |
+
+=fcitx5-configtool= writes the same files. Restart with =fcitx5 -r=
+after editing them by hand.
+
+Options and their defaults (=src/bambooconfig.h=):
+
+#+begin_src conf
+# ~/.config/fcitx5/conf/bamboo.conf
+InputMethod=Telex
+OutputCharset=Unicode
+# Check words against vietnamese.cm.dict
+SpellCheck=True
+Macro=True
+CapitalizeMacro=True
+# Commit the raw keys when the word isn't Vietnamese
+AutoNonVnRestore=True
+# False: hòa, thủy.  True: hoà, thuỷ
+ModernStyle=False
+# Tone/mark keys may come anywhere in the word
+FreeMarking=True
+DisplayUnderline=True
+# Key that turns the last word back into raw keys (unset by default)
+RestoreKeyStroke=
+#+end_src
+
+A custom keymap *replaces* the whole table instead of adding to
+Telex (=NewCustomEngine= starts from an empty map). To change Telex,
+copy all eleven Telex rules and then add your own:
+
+#+begin_src conf
+# ~/.config/fcitx5/conf/bamboo-custom-keymap.conf  (with InputMethod=Custom)
+[CustomKeymap/0]
+Key=s
+Value=DauSac
+[CustomKeymap/1]
+Key=]
+Value=__ư
+# ...one numbered section per key
+#+end_src
+
+Macros are per input method: a macro saved under Telex isn't active in
+Telex 2. With =Macro=True=, typing the key and then space or Tab
+expands it:
+
+#+begin_src conf
+# ~/.config/fcitx5/conf/bamboo-macro-Telex.conf
+[Macro/0]
+Key=vn
+Value=Việt Nam
+#+end_src
 
 =fcitx5-lotus= is installed as an alternative Vietnamese engine but isn't
 in a group. Add it with =fcitx5-configtool= to try it.
@@ -140,8 +242,129 @@ defaults:
 | =WordCommit=          | True  | Commit per word instead of per syllable                  |
 | =HanjaMode=           | True  | Show Hanja candidates while typing                       |
 
-The layout is the default, *Dubeolsik* (2-set). The Hanja toggle keys
-are the defaults: =Hangul_Hanja= and =F9=.
+The layout is the default, *Dubeolsik* (2-set). The Hanja keys are the
+defaults: =Hangul_Hanja= and =F9=.
+
+Notes below are from the sources of the installed versions:
+fcitx5-hangul 5.1.11 (=ede437b=) and libhangul 0.2.0 (=41c702f=).
+
+** How it works
+Two layers, like Bamboo:
+- =libhangul= (C) does the Korean work: it turns keys into jamo and
+  jamo into syllables, and it searches the Hanja table.
+- =fcitx5-hangul= (=src/engine.cpp=) passes keys to it and shows the
+  preedit, the commit and the candidate list.
+
+For each key press (=HangulState::keyEvent=):
+
+#+begin_example
+key → hangul_ic_process(sym)            libhangul: keyboard table → jamo → syllable
+    → hangul_ic_get_commit_string()     finished syllable(s)
+    → hangul_ic_get_preedit_string()    syllable still being built
+    → (HanjaMode) updateLookupTable()   Hanja candidates for the preedit
+#+end_example
+
+*Building a syllable.* A syllable is up to three slots: initial
+consonant (초성), vowel (중성) and final consonant (종성). libhangul
+fills them in order (=hangul_ic_process_jamo=):
+- A consonant after a vowel goes into the final slot (가 + ㄴ → 간).
+- A second consonant joins the final if the two make a cluster (간 + ㅈ
+  → 갅). Otherwise the syllable is committed and the consonant starts
+  the next one.
+- A vowel after a final consonant takes that consonant away to start a
+  new syllable: 간 + ㅏ → 가나, 갅 + ㅏ → 간자. That's why on 2-set the
+  last syllable keeps changing until the next vowel or a non-jamo key.
+- Vowels combine the same way: ㅗ + ㅏ → ㅘ.
+- Any key that isn't jamo (space, punctuation, a key with
+  Ctrl/Alt/Super) flushes the preedit.
+
+*What gets committed.* By default each syllable is committed as soon as
+libhangul finishes it. With =WordCommit= or =HanjaMode= on, the plugin
+keeps finished syllables in its own preedit buffer and commits the
+whole word only when libhangul's preedit is empty, i.e. at a space or
+punctuation. The buffer holds at most 32 characters (=MAX_LENGTH=).
+
+*Hanja.* Candidates come from =symbol.txt= first, then =hanja.txt=:
+- With =HanjaMode= on, the list updates while you type, matching the
+  word so far as a *prefix* (한국 → 韓國, 韓國語…).
+- With =HanjaMode= off, pressing a Hanja key (=Hangul_Hanja= / =F9=)
+  opens the list once:
+  - with a selection: exact match on the selected text
+  - with a preedit: the preedit
+  - with nothing typed: the text before the cursor (*suffix* match, up
+    to 64 characters), using the app's surrounding text
+- Picking a candidate replaces the matched text with
+  =deleteSurroundingText=.
+- Pressing the key again closes the list.
+- The toggle key doesn't switch =HanjaMode=. That's the "Hanja Mode"
+  action in the tray menu.
+- =symbol.txt= maps a single jamo to symbols: ㄱ + Hanja key lists
+  punctuation, ㅁ lists shapes, and so on, like the MS IME.
+- Keys in the list: =Up=/=Down= change page, =Tab=/=Shift+Tab= move,
+  =Return= picks.
+
+** Keyboard layouts
+=Keyboard= picks one of libhangul's nine built-in layouts:
+
+| =Keyboard= value          | libhangul id | Layout                                   |
+|---------------------------+--------------+------------------------------------------|
+| Dubeolsik                 | =2=          | 2-set, standard KS X 5002                |
+| Dubeolsik Yetgeul         | =2y=         | 2-set with archaic jamo                  |
+| Sebeolsik 390             | =39=         | 3-set 390                                |
+| Sebeolsik Final           | =3f=         | 3-set final (최종)                       |
+| Sebeolsik Noshift         | =3s=         | 3-set without Shift (순아래)             |
+| Sebeolsik Yetgeul         | =3y=         | 3-set with archaic jamo                  |
+| Sebeolsik Dubeol Layout   | =32=         | 3-set logic on the 2-set key positions   |
+| Romaja                    | =ro=         | Type romanization (annyeong → 안녕)      |
+| Ahnmatae                  | =ahn=        | 안마태 chorded layout                    |
+
+On 2-set the same consonant key is both initial and final, and libhangul
+works out which one it is. On 3-set layouts the initial and final
+consonants are on different keys, so every key goes straight into its
+slot. That's why =CombiOnDoubleStroke= and =NonChoseongCombi= only
+affect 2-set layouts.
+
+Romaja reads greedily and uses its own spelling: =k= is ㅋ, and =ng=
+becomes a final ㅇ, so =hanguk= gives 항웈. A space or ='= between
+syllables is committed as text (=han'guk= → 한'궄), so there is no
+clean way to force a split; Romaja suits words like =annyeong= → 안녕
+and =seoul= → 서울.
+
+The examples above were checked with libhangul's own CLI, which also
+lists the layout ids: =hangul -l=, =hangul -k 2 -i rksk= → 가나.
+
+You can't add your own layout. libhangul 0.2.0 can load keyboard XML
+files from =~/.local/share/libhangul/keyboards/=, but Arch builds it
+without =ENABLE_EXTERNAL_KEYBOARDS= (the =.so= contains no keyboard
+path), and fcitx5-hangul only offers the nine ids above.
+
+** Configuration (user files only)
+Everything is read from fcitx/XDG paths, with the home directory
+checked first, so no root is needed:
+
+| File                                       | What                                              |
+|--------------------------------------------+---------------------------------------------------|
+| =~/.config/fcitx5/conf/hangul.conf=        | Options (table at the top of this section)        |
+| =~/.local/share/libhangul/hanja/hanja.txt= | Replaces =/usr/share/libhangul/hanja/hanja.txt=   |
+| =~/.local/share/fcitx5/hangul/symbol.txt=  | Replaces =/usr/share/fcitx5/hangul/symbol.txt=    |
+
+The plugin opens only the *first* match for each table file
+(=StandardPaths::locate=), so a user copy replaces the system table
+instead of adding to it. To add words, copy the whole system file and
+append to it. Both files use the same =key:value:comment= format, one
+entry per line:
+
+#+begin_example
+가설적:假說的:
+ㄱ:！:
+#+end_example
+
+Other options and their defaults: =Keyboard=Dubeolsik=,
+=AutoReorder=True= (vowel before initial still forms a syllable, e.g.
+ㅏ + ㄱ → 가; needed for 모아치기, typing several keys at once),
+=NonChoseongCombi=True= (on 2-set, allow clusters that can't be
+initials, e.g. ㄱ + ㅅ → ㄳ), =WordCommit=False=, =HanjaMode=False=.
+Restart with =fcitx5 -r= after editing.
 
 * Rime (Chinese, Nôm)
 ** Where things live
@@ -353,8 +576,9 @@ How it works:
   ~101k entries, 33k distinct syllables. The rare =oong=/=ooc= rhymes
   (boong) rank below ô, so =voong= → vông.
 - *Tone placement*: new style (hoà, thuỷ, khuỷu). Run the generator with
-  =--old-style= for hòa, thủy. TODO: check which one Bamboo uses here
-  and match it.
+  =--old-style= for hòa, thủy. Bamboo defaults to old style
+  (=ModernStyle=False=), so the two differ until the dict is
+  regenerated with =--old-style=.
 - *Committing*: no selector or navigator, so digits and arrows go to the
   app. =lua/viet_space.lua= (=librime-lua=, part of Arch's =librime=)
   commits on space and passes the space through. All of Rime's editor
@@ -539,7 +763,8 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 - [ ] Add =~/.m17n.d/= to the dotfiles repo.
 - [ ] Remove the leftover =/usr/local/share/locale/*/LC_MESSAGES/m17n-db.mo= files.
 - [ ] =pinyin_tones=: consider a dedicated neutral-tone key.
-- [ ] =viet_telex=: confirm Bamboo's tone style (hoà vs hòa) and match it.
+- [ ] =viet_telex=: regenerate with =--old-style= to match Bamboo's
+  default (hòa), or set =ModernStyle=True= in =bamboo.conf=.
 - [ ] =viet_telex=: show =tiê= inline for incomplete syllables (Lua
   translator fallback).
 - [ ] Try =fcitx5-lotus= against Bamboo, or uninstall it.
