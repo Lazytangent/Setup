@@ -37,6 +37,7 @@ switches:
 
 engine:
   processors:
+    - lua_processor@*select_extra   # Ctrl+1..5 -> candidates 11-15
     - ascii_composer
     - key_binder
     - speller
@@ -90,6 +91,13 @@ key_binder:
     - { when: paging, accept: minus, send: Page_Up }
     - { when: has_menu, accept: period, send: period }
     - { when: paging, accept: period, send: Page_Down }
+
+# express_editor's default Return commits the typed letters. Make it pick
+# the highlighted candidate (like Space) and keep raw letters on Shift+Return.
+editor:
+  bindings:
+    Return: confirm
+    Shift+Return: commit_raw_input
 
 menu:
   page_size: 9

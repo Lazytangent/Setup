@@ -174,11 +174,11 @@ menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
       - "8"
       - "9"
       - "0"
-      - " "    # 11-15: no select key, so a blank label
-      - " "
-      - " "
-      - " "
-      - " "
+      - "^1"   # 11-15: Ctrl+1 to Ctrl+5 (lua/select_extra.lua)
+      - "^2"
+      - "^3"
+      - "^4"
+      - "^5"
     schema_list:
       - schema: terra_pinyin   # 地球拼音
       - schema: pinyin_tones   # 拼音聲調, see below
@@ -197,12 +197,30 @@ Rime shows 15 candidates per page, in fcitx5's vertical list. A
 schema's own =menu/page_size= wins: pinyin_tones keeps 9 (it only ever
 has 5 tones).
 
-Only the first 10 have a number key (Rime's select keys are
-=1234567890=). Pick 11 to 15 with the arrow keys or Tab, then space.
-Without custom labels, fcitx5-rime numbers slots past the select keys
-as =(i + 1) % 10=, so 11 to 15 showed 1 to 5 again.
-=alternative_select_labels= gives them blank labels instead: a single
-space (" ") each, not an empty string.
+| Key                  | Action                                              |
+|----------------------+-----------------------------------------------------|
+| =1= to =0=           | Pick candidate 1 to 10                              |
+| =Ctrl+1= to =Ctrl+5= | Pick candidate 11 to 15 on the current page         |
+| Space, =Return=      | Pick the highlighted candidate                      |
+| =Shift+Return=       | Commit the typed letters as they are (=ni=, not 你) |
+| Arrows, Tab          | Move the highlight                                  |
+
+Rime's selector maps only plain keys to slots, and only 10 of them
+(=1234567890=). It ignores Ctrl. So =lua/select_extra.lua= runs first
+in the processor list. With the menu open, =Ctrl+N= selects slot 10+N
+on the current page. If that slot is empty, the key is swallowed so the
+app doesn't get a stray =Ctrl+1=. The source is in this repo under
+=rime/lua/=. In pinyin_tones the page holds 9, so =Ctrl+1= to =Ctrl+5=
+do nothing there.
+
+fcitx5-rime numbers slots past the select keys as =(i + 1) % 10=, so 11
+to 15 would show 1 to 5 again. =alternative_select_labels= labels them
+=^1= to =^5= instead, to match the keys.
+
+=Return= is rebound with =editor/bindings= (=Return: confirm=,
+=Shift+Return: commit_raw_input=). The default for =express_editor= is
+the reverse: Return commits the letters. Both terra_pinyin and
+pinyin_tones have the processor and the bindings.
 
 Paging: =Page_Up= / =Page_Down= everywhere. In terra_pinyin ~=~ pages
 forward. ~-~ and =,= page back, and =.= pages forward, but only once
@@ -217,6 +235,9 @@ you're already paging. Before that, ~-~ and =.= are tone keys.
   for punctuation and numbers.
 - Adds an =emoji_suggestion= filter (OpenCC =emoji.json= from
   =rime-emoji=), on by default.
+- Puts =lua_processor@*select_extra= first in the processor list
+  (="engine/processors/@before 0"=) and sets the Return bindings in
+  =editor/bindings= (see Candidate menu).
 - Switches: Chinese/ASCII, half/full width, traditional/simplified
   (defaults to simplified), punctuation style, emoji.
 
@@ -268,6 +289,7 @@ Regenerate and redeploy after changes:
   cd ~/.local/src/repos/Setup/rime
   python3 gen_pinyin_tones.py > pinyin_tones.dict.yaml
   cp pinyin_tones.schema.yaml pinyin_tones.dict.yaml ~/.local/share/fcitx5/rime/
+  cp lua/select_extra.lua ~/.local/share/fcitx5/rime/lua/
   rime_deployer --build ~/.local/share/fcitx5/rime /usr/share/rime-data \
     ~/.local/share/fcitx5/rime/build
   fcitx5-remote -r
