@@ -15,7 +15,7 @@ loads one addon per engine. Each engine covers a different language:
 | Vietnamese (quốc ngữ)           | Bamboo            | =bamboo=            | =fcitx5-bamboo= (pacman) |
 | Korean (Hangul + Hanja)         | libhangul         | =hangul=            | =fcitx5-hangul= (pacman) |
 | Chinese (Hanzi), Vietnamese Nôm | Rime (librime)    | =rime=              | =fcitx5-rime= + =rime-*= |
-| Pinyin with tone marks          | m17n              | =m17n_zh_pinyin-vi= | built from source       |
+| Pinyin with tone marks          | m17n              | =m17n_zh_pinyin-vi= | =fcitx5-m17n= (pacman) + =~/.m17n.d= override |
 | Japanese                        | Mozc / XKB kana   | =mozc=, =keyboard-jp-kana= | =fcitx5-mozc= (pacman) |
 
 =fcitx5-lotus= (another Vietnamese engine) is also installed, but it is
@@ -34,10 +34,13 @@ Current set:
   =rime-terra-pinyin=, =rime-luna-pinyin=, =rime-pinyin-simp=,
   =rime-double-pinyin=, =rime-bopomofo=, =rime-cangjie=, =rime-quick=,
   =rime-stroke=, =rime-wubi=, =rime-emoji=
+- m17n: =fcitx5-m17n=, =m17n-lib=, =m17n-db=
 - =opencc= (used by Rime for simplified/traditional conversion and the emoji filter)
 - Themes: =fcitx5-material-color=, =fcitx5-skin-fluentdark-git=
 
-*None of the m17n pieces come from pacman.* See [[*m17n (pinyin with tone marks)][the m17n section]].
+The m17n stack used to be built from source. It's now all pacman
+packages, and the one local change lives in =~/.m17n.d/=. See
+[[*m17n (pinyin with tone marks)][the m17n section]].
 
 * How Fcitx5 is started and wired into apps
 ** Startup
@@ -234,7 +237,7 @@ Regenerate and redeploy after changes:
 #+end_src
 
 Compared with m17n =zh-pinyin-vi=:
-- Same tone keys, same commit-on-tone feel, and no custom m17n build needed.
+- Same tone keys and same commit-on-tone feel, with no m17n override to maintain.
 - Adds the neutral tone, capitals, syllabic nasals and a toneless menu.
 - Doesn't support the =j/s/r/f= letter tones: in Rime those letters are
   also initials, so =mas= would be ambiguous.
@@ -326,50 +329,105 @@ Vietnamese-Telex-style letters, so it is easy to use next to Bamboo:
 | 3 (ǎ)     | =r=        | =,=        | =mar= → mǎ  |
 | 4 (à)     | =f=        | =.=        | =maf= → mà  |
 
-The =; / , .= keys were added recently ("Try terra-pinyin tones for
-pinyin-vi") to match terra_pinyin's symbol tone keys. Vowels come from
-the stock =(zh pinyin)= map.
+=zh-pinyin-vi= is a *stock* m17n-db input method (by Trần Ngọc Quân),
+shipped as =/usr/share/m17n/zh-pinyin-vi.mim=. Upstream has only the
+letter keys. The symbol keys =; / , .= are a local addition that
+matches terra_pinyin's tone keys. Vowels come from the stock
+=(zh pinyin)= map through =(include (zh pinyin) map vowel)=, so the
+packaged =zh-pinyin.mim= must stay installed.
 
 The Rime schema =pinyin_tones= (see the Rime section) now does the same
 job with the same =; / , .= keys. The older =pinyin_telex= and
 =lumen_pinyin= schemas are close too. m17n's remaining advantages are
 the =j/s/r/f= letter tones and its own slot in the fcitx5 group.
 
-** Built from source
-None of the m17n stack is packaged here. All three repos live in
-=~/.local/repos/m17n/=:
-| Repo          | Upstream                                       | State                                                            |
-|---------------+------------------------------------------------+------------------------------------------------------------------|
-| =m17n-lib=    | =git.savannah.gnu.org/git/m17n/m17n-lib.git=   | detached at =9c46415= (v1.8.7)                                    |
-| =m17n-db=     | =github.com/mike-fabian/m17n-db=               | detached at =f8ccbc8= (local commit on 1.8.19); branch =lazytangent/zh-pinyin-vi= |
-| =fcitx5-m17n= | =github.com/fcitx/fcitx5-m17n=                 | =master=                                                          |
+** Packages plus a per-user override
+Everything comes from pacman (=extra=): =m17n-lib= 1.8.7,
+=m17n-db= 1.8.19 and =fcitx5-m17n= 5.1.8. =conf/m17n.conf= has only the
+defaults (=EnableDeprecated=False=).
 
-Installed results, none owned by pacman:
-- =/usr/lib/libm17n.so.0=, =/usr/lib/libm17n-core.so.0=
-- =/usr/lib/fcitx5/libm17n.so= (the fcitx5 addon)
-- =/usr/share/m17n/= (214 =.mim= files, including =zh-pinyin-vi.mim= and its icon)
-- A second copy of =zh-pinyin-vi.mim= in =/usr/local/share/m17n/= (same content)
+The local tone-key change is a full copy of the mim in the user
+database directory:
+#+begin_example
+  ~/.m17n.d/zh-pinyin-vi.mim        # stock file + 4 lines (; / , .)
+  ~/.m17n.d/icons/zh-pinyin-vi.png  # same icon as the packaged one
+#+end_example
 
-=conf/m17n.conf= has only the defaults (=EnableDeprecated=False=).
+The diff from the packaged file:
+#+begin_src diff
+     ("f" (select 4))
+  +  (";" (select 1))
+  +  ("/" (select 2))
+  +  ("," (select 3))
+  +  ("." (select 4))))
+#+end_src
+
+** How m17n finds database files
+m17n-lib keeps a list of database directories and takes the first
+match for each name (=src/database.c=, =mdatabase__init=):
+1. *User directory*: =$M17NDIR= if set, otherwise =~/.m17n.d/=.
+   Setting =M17NDIR= *replaces* =~/.m17n.d=; the two don't stack.
+2. *System directory*: fixed at build time. For the Arch package it's
+   =/usr/share/m17n/=.
+
+Documented in the m17n-lib database API reference: "Users can overwrite
+those data by storing preferable data in the directory specified by the
+environment variable "M17NDIR", or if it is not set, in the directory
+"~/.m17n.d"". It's also in =NEWS= for 1.4.0. The user directory needs
+no =mdb.dir=; the system =mdb.dir= patterns (=*.mim=) apply to it too.
+
+Not documented: m17n-lib's =configure= takes the system directory from
+whatever =m17n-db= script is first on =PATH=, not from its own
+=--prefix=. The old source build ran into this. A leftover
+=/usr/local/bin/m17n-db= made a =--prefix=/usr= build of m17n-lib read
+only =/usr/local/share/m17n=, while =make install= of m17n-db wrote
+to =/usr/share/m17n=, so mim edits installed there were never loaded.
+
+*Verified 2026-11-28* with a small test program linked against the
+packaged library (=minput_open_im= on =zh pinyin-vi=, feeding keys):
+| Setup                                  | =ma;= | =maj= | mim loaded                    |
+|----------------------------------------+-------+-------+-------------------------------|
+| normal                                 | ā     | ā     | =~/.m17n.d/=                  |
+| =M17NDIR= set to an empty directory    | a     | ā     | =/usr/share/m17n/= (packaged) |
 
 ** Updating the mim
 #+begin_src bash
-  cd ~/.local/repos/m17n/m17n-db
-  $EDITOR MIM/zh-pinyin-vi.mim
-  sudo install -m644 MIM/zh-pinyin-vi.mim /usr/share/m17n/
-  fcitx5-remote -r
+  $EDITOR ~/.m17n.d/zh-pinyin-vi.mim
+  fcitx5 -rd    # restart; restarting is the sure way to reload m17n data
 #+end_src
 
+No sudo, and pacman updates to =m17n-db= don't touch it.
+
 ** Caveats
-- Because these files are unowned, =pacman -S m17n-lib m17n-db= (or an
-  AUR =fcitx5-m17n=) will fail with file conflicts. Remove the
-  hand-installed files first, or switch to packages and keep only the
-  custom =.mim=. m17n also reads =~/.m17n.d/=, which works for a
-  per-user mim.
-- =m17n-db= is in a detached HEAD. Commit to
-  =lazytangent/zh-pinyin-vi= so the tone-key change isn't lost.
-- Two copies of the mim (=/usr= and =/usr/local=) can drift apart.
-  Keep just one.
+- The override is a full copy, so it won't pick up upstream fixes to
+  =zh-pinyin-vi.mim=. After an =m17n-db= update, compare it with
+  =diff /usr/share/m17n/zh-pinyin-vi.mim ~/.m17n.d/zh-pinyin-vi.mim=.
+- =~/.m17n.d= isn't backed up anywhere yet. Add it to the dotfiles repo.
+- The old source checkouts are still in =~/.local/repos/m17n/= but
+  are no longer installed. =m17n-db= sits in a detached HEAD at
+  =f8ccbc8= (the tone-key commit); branch =lazytangent/zh-pinyin-vi=
+  holds the same change, which could be sent upstream.
+- Leftovers from the old =/usr/local= install, owned by no package:
+  =/usr/local/share/locale/{de,eo,ja,vi}/LC_MESSAGES/m17n-db.mo=. They
+  are harmless; remove with =sudo rm=.
+
+** Moving from the source build to packages (done 2026-11-28)
+For reference, the steps that were used:
+#+begin_src bash
+  cd ~/.local/repos/m17n
+  sudo xargs -d '\n' rm -v < fcitx5-m17n/build/install_manifest.txt   # cmake has no uninstall target
+  sudo make -C m17n-lib uninstall
+  sudo make -C m17n-db uninstall
+  sudo rm -rv /usr/local/share/m17n /usr/local/bin/m17n-db /usr/local/share/pkgconfig/m17n-db.pc
+  sudo pacman -S m17n-lib m17n-db fcitx5-m17n
+  fcitx5 -rd
+#+end_src
+
+Check afterwards:
+#+begin_src bash
+  find /usr -path '*m17n*' -exec pacman -Qo {} + 2>&1 | grep 'No package'   # only the .mo leftovers above
+  strings /usr/lib/libm17n-core.so.0 | grep share/m17n                     # /usr/share/m17n
+#+end_src
 
 * Mozc / Japanese (brief)
 Only in the "Default" group. =conf/mozc.conf=: starts in Hiragana,
@@ -388,8 +446,11 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 
 * Open questions / TODO
 - [ ] Rename groups by purpose; decide whether "Secondary" is still needed.
-- [ ] Use Rime =pinyin_tones= for a while; if it holds up, drop the
-  m17n source build (and =pinyin_telex= / =lumen_pinyin=).
+- [X] Replace the m17n source build with pacman packages + =~/.m17n.d=.
+- [ ] Use Rime =pinyin_tones= for a while; if it holds up, drop m17n
+  =zh-pinyin-vi= from the group (and =pinyin_telex= / =lumen_pinyin=).
+- [ ] Add =~/.m17n.d/= to the dotfiles repo.
+- [ ] Remove the leftover =/usr/local/share/locale/*/LC_MESSAGES/m17n-db.mo= files.
 - [ ] =pinyin_tones=: consider a dedicated neutral-tone key.
 - [ ] =viet_telex=: confirm Bamboo's tone style (hoà vs hòa) and match it.
 - [ ] =viet_telex=: show =tiê= inline for incomplete syllables (Lua
@@ -397,4 +458,3 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 - [ ] Try =fcitx5-lotus= against Bamboo, or uninstall it.
 - [ ] Should =nom_viet= go back into =schema_list=?
 - [ ] Move the Rime user dir and fcitx5 config into the dotfiles repo (see [[file:dotfiles.org][dotfiles.org]]).
-- [ ] Write down build/install commands for the m17n repos.
