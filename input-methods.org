@@ -110,7 +110,11 @@ purpose (e.g. =all=, =japanese=, =vietnamese=, =chinese=).
 
 =EnumerateSkipFirst=True= keeps =Super+== from cycling back to plain
 English. =DefaultPageSize=9= candidates per page; the =keyboard= addon
-overrides this to 10 for its own hints.
+overrides this to 10 for its own hints. Rime sets its own page size (see
+[[*Candidate menu][Candidate menu]]).
+
+Candidate lists are vertical for every IM: =Vertical Candidate List=True=
+in =conf/classicui.conf= (theme: FluentDark-solid).
 
 * Bamboo (Vietnamese)
 Bamboo is the main way to type Vietnamese in Latin script and is the
@@ -158,7 +162,8 @@ menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
 ** Enabled schemas (=default.custom.yaml=)
 #+begin_src yaml
   patch:
-    "menu/page_size": 9
+    "menu/page_size": 15
+    "menu/alternative_select_labels": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "", "", "", "", ""]
     schema_list:
       - schema: terra_pinyin   # 地球拼音
       - schema: pinyin_tones   # 拼音聲調, see below
@@ -167,9 +172,25 @@ menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
 #+end_src
 
 *terra_pinyin* (Hanzi), *pinyin_tones* (toned pinyin romanization) and
-*viet_telex* (Vietnamese, Bamboo-style) are active. Switch between them with the Rime schema menu (=Ctrl+`=
-or =Ctrl+Shift+`=). Every other schema below stays on disk and comes back by
-uncommenting its line.
+*viet_telex* (Vietnamese, Bamboo-style) are active. Switch between
+them with the Rime schema menu (=Ctrl+`= or =Ctrl+Shift+`=). Every
+other schema below stays on disk and comes back by uncommenting its
+line.
+
+** Candidate menu
+Rime shows 15 candidates per page, in fcitx5's vertical list. A
+schema's own =menu/page_size= wins: pinyin_tones keeps 9 (it only ever
+has 5 tones).
+
+Only the first 10 have a number key (Rime's select keys are
+=1234567890=). Pick 11 to 15 with the arrow keys or Tab, then space.
+Without custom labels, fcitx5-rime numbers slots past the select keys
+as =(i + 1) % 10=, so 11 to 15 showed 1 to 5 again. The
+=alternative_select_labels= line gives them blank labels instead.
+
+Paging: =Page_Up= / =Page_Down= everywhere. In terra_pinyin ~=~ pages
+forward. ~-~ and =,= page back, and =.= pages forward, but only once
+you're already paging. Before that, ~-~ and =.= are tone keys.
 
 ** terra_pinyin customizations (=terra_pinyin.custom.yaml=)
 - Uses the extended dictionary =terra_pinyin.extended=, which imports
