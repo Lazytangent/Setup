@@ -1,0 +1,273 @@
+#+title: Multilingual Input with Fcitx5
+#+date: 2026-11-28
+
+DRAFT. This describes the input method setup on the Arch/Sway laptop as
+it stands now: which engine handles which language, where each piece is
+configured, and what was built by hand.
+
+* Overview
+Fcitx5 is the input method framework. It talks to applications and
+loads one addon per engine. Each engine covers a different language:
+
+| Language                        | Engine            | Fcitx5 IM name      | Installed from          |
+|---------------------------------+-------------------+---------------------+-------------------------|
+| English (base layout)           | XKB               | =keyboard-us=       | fcitx5                  |
+| Vietnamese (quốc ngữ)           | Bamboo            | =bamboo=            | =fcitx5-bamboo= (pacman) |
+| Korean (Hangul + Hanja)         | libhangul         | =hangul=            | =fcitx5-hangul= (pacman) |
+| Chinese (Hanzi), Vietnamese Nôm | Rime (librime)    | =rime=              | =fcitx5-rime= + =rime-*= |
+| Pinyin with tone marks          | m17n              | =m17n_zh_pinyin-vi= | built from source       |
+| Japanese                        | Mozc / XKB kana   | =mozc=, =keyboard-jp-kana= | =fcitx5-mozc= (pacman) |
+
+=fcitx5-lotus= (another Vietnamese engine) is also installed, but it is
+not in any group right now.
+
+* Installed packages
+#+begin_src bash
+  pacman -Q | grep -Ei "fcitx|rime|hangul|opencc"
+#+end_src
+
+Current set:
+- Framework and frontends: =fcitx5=, =fcitx5-gtk=, =fcitx5-qt=, =fcitx5-configtool=
+- Engines: =fcitx5-bamboo=, =fcitx5-hangul= (pulls in =libhangul=), =fcitx5-rime=,
+  =fcitx5-mozc=, =fcitx5-lotus=
+- Rime data: =librime=, =librime-data=, =rime-prelude=, =rime-essay=,
+  =rime-terra-pinyin=, =rime-luna-pinyin=, =rime-pinyin-simp=,
+  =rime-double-pinyin=, =rime-bopomofo=, =rime-cangjie=, =rime-quick=,
+  =rime-stroke=, =rime-wubi=, =rime-emoji=
+- =opencc= (used by Rime for simplified/traditional conversion and the emoji filter)
+- Themes: =fcitx5-material-color=, =fcitx5-skin-fluentdark-git=
+
+*None of the m17n pieces come from pacman.* See [[*m17n (pinyin with tone marks)][the m17n section]].
+
+* How Fcitx5 is started and wired into apps
+** Startup
+Nothing in the Sway config launches fcitx5. It starts through D-Bus
+activation (the =org.fcitx.Fcitx5= service, which shows up as a
+=dbus-:1.1-org.fcitx.Fcitx5@N.service= user unit). An XDG autostart entry
+also exists at =/etc/xdg/autostart/org.fcitx.Fcitx5.desktop=, but Sway
+does not process XDG autostart on its own.
+
+Sway keybindings (=~/.config/sway/bindings/root=):
+| Key            | Action                  |
+|----------------+-------------------------|
+| =$mod+Shift+e= | =fcitx5-remote -e= (exit) |
+| =$mod+Shift+r= | =fcitx5-remote -r= (reload config) |
+
+** Environment variables
+=/etc/environment=:
+#+begin_src conf
+  # GTK_IM_MODULE=fcitx
+  # QT_IM_MODULE=fcitx
+  XMODIFIERS=@im=fcitx
+#+end_src
+
+=GTK_IM_MODULE= and =QT_IM_MODULE= are left commented out on purpose.
+Under Sway, native Wayland apps get input through the
+=text-input= / =input-method-v2= protocols (fcitx5's =waylandim=
+frontend). =XMODIFIERS= is still set so XWayland/X11 apps can use XIM.
+
+=fcitx5-diagnose= shows apps such as foot, Firefox, Emacs, Slack and
+qutebrowser connecting through =frontend:wayland_v2=.
+
+** Wayland frontend settings
+=~/.config/fcitx5/conf/waylandim.conf=:
+- =DetectApplication=True=: needed for per-app input state
+- =PreferKeyEvent=True=: forward keys the IM doesn't handle as key
+  events instead of committing them as text
+
+=conf/notifications.conf= hides the =wayland-diagnose-other= warning.
+
+* Groups and hotkeys
+** Groups (=~/.config/fcitx5/profile=)
+Groups are switched as a unit. Each one starts with =keyboard-us= so
+the "off" state is plain English.
+
+| Order | Group     | Default IM | Members                                                         |
+|-------+-----------+------------+-----------------------------------------------------------------|
+|     0 | Third     | bamboo     | keyboard-us, bamboo, hangul, rime, m17n_zh_pinyin-vi            |
+|     1 | Default   | bamboo     | keyboard-us, hangul, keyboard-jp-kana, mozc, bamboo             |
+|     2 | Secondary | bamboo     | keyboard-us, bamboo                                             |
+|     3 | chinese   | rime       | keyboard-us, rime                                               |
+
+"Third" comes first in =GroupOrder= and is the everyday group. It
+holds every engine except Japanese.
+
+TODO: The group names are leftovers. Consider renaming them by
+purpose (e.g. =all=, =japanese=, =vietnamese=, =chinese=).
+
+** Hotkeys (=~/.config/fcitx5/config=)
+| Key                      | Action                                                     |
+|--------------------------+------------------------------------------------------------|
+| Left Shift (tap)         | Toggle between =keyboard-us= and the last active IM          |
+| =Super+==                | Next IM in the current group (skips =keyboard-us=)           |
+| =Shift+Super= (L Shift)  | Previous IM in the group                                   |
+| =Ctrl+Super+Space=       | Next group                                                 |
+| =Hangul= key             | Open the IM selector popup (=conf/imselector.conf=)        |
+| =Super+`=, =Super+;=     | Quick Phrase (=conf/quickphrase.conf=, spell check in =en=) |
+
+=EnumerateSkipFirst=True= keeps =Super+== from cycling back to plain
+English. =DefaultPageSize=9= candidates per page; the =keyboard= addon
+overrides this to 10 for its own hints.
+
+* Bamboo (Vietnamese)
+Bamboo is the main way to type Vietnamese in Latin script and is the
+default IM in three of the four groups.
+
+- Config: none written yet, so it runs on defaults (Telex). Settings
+  saved from =fcitx5-configtool= go to =~/.config/fcitx5/conf/bamboo.conf=.
+- Typing: Telex, e.g. =tieesng Vieejt= → /tiếng Việt/.
+
+=fcitx5-lotus= is installed as an alternative Vietnamese engine but isn't
+in a group. Add it with =fcitx5-configtool= to try it.
+
+For Vietnamese in Chữ Nôm, use the Rime =nom_viet= schema (see below).
+
+* Hangul (Korean)
+=~/.config/fcitx5/conf/hangul.conf= changes these settings from the
+defaults:
+| Setting               | Value | Effect                                                   |
+|-----------------------+-------+----------------------------------------------------------|
+| =CombiOnDoubleStroke= | True  | Pressing a consonant twice gives the tense form (ㄱㄱ → ㄲ) |
+| =WordCommit=          | True  | Commit per word instead of per syllable                  |
+| =HanjaMode=           | True  | Show Hanja candidates while typing                       |
+
+The layout is the default, *Dubeolsik* (2-set). The Hanja toggle keys
+are the defaults: =Hangul_Hanja= and =F9=.
+
+* Rime (Chinese, Nôm)
+** Where things live
+- Shared data (from pacman): =/usr/share/rime-data/=
+- User data: =~/.local/share/fcitx5/rime/=
+  - =default.custom.yaml=: which schemas are enabled
+  - =*.custom.yaml=: patches to packaged schemas
+  - =*.schema.yaml=, =*.dict.yaml=: schemas and dictionaries added by hand
+  - =build/=: compiled output (regenerated on deploy, safe to delete)
+  - =*.userdb/=: learned user frequencies per schema
+  - =sync/=: Rime sync directory
+- Fcitx side: =~/.config/fcitx5/conf/rime.conf= (defaults; no deploy
+  hotkey set)
+
+After editing any YAML, *redeploy*: use "Deploy" in the Rime tray
+menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
+
+** Enabled schemas (=default.custom.yaml=)
+#+begin_src yaml
+  patch:
+    "menu/page_size": 9
+    schema_list:
+      - schema: terra_pinyin   # 地球拼音
+      # everything else commented out
+#+end_src
+
+Only *terra_pinyin* is active. Every other schema below stays on disk
+and comes back by uncommenting its line.
+
+** terra_pinyin customizations (=terra_pinyin.custom.yaml=)
+- Uses the extended dictionary =terra_pinyin.extended=, which imports
+  the stock =terra_pinyin= and =dict/terra_pinyin.custom.dict.yaml=. The
+  custom dict holds single-character reading overrides
+  (e.g. =两 liang4=, =被 bi4=).
+- Imports the =symbols= punctuation preset and adds recognizer patterns
+  for punctuation and numbers.
+- Adds an =emoji_suggestion= filter (OpenCC =emoji.json= from
+  =rime-emoji=), on by default.
+- Switches: Chinese/ASCII, half/full width, traditional/simplified
+  (defaults to simplified), punctuation style, emoji.
+
+Current saved option state (=user.yaml=): simplification on, full-shape on.
+
+** Other schemas kept on disk
+| Schema                     | Purpose                                                         | Dictionary                |
+|----------------------------+-----------------------------------------------------------------+---------------------------|
+| =nom_viet=                 | Vietnamese Chữ Nôm via Telex (=nguowif= → 𠊛), toneless/markless fuzzy input | =nom_viet.dict.yaml= (5 MB) |
+| =pinyin_telex=             | Pinyin /romanization/ with Telex-style tone keys                 | =pinyin_telex.dict.yaml=  |
+| =lumen_pinyin=             | Pinyin romanization with tone marks (光耀拼音)                   | =lumen_pinyin.dict.yaml= (24 MB) |
+| =pinyin_dpfly=             | Pinyin syllables with tones, typed with Xiaohe double pinyin    | =yinjie.dict.yaml=        |
+| =terra_double_pinyin_mspy= | Hanzi via Microsoft double pinyin on terra_pinyin, stroke lookup with =`= | =terra_pinyin.extended=   |
+| stock (pacman)             | luna_pinyin, double_pinyin*, bopomofo, cangjie, quick5, stroke, wubi86, emoji | packaged                  |
+
+=nom_viet= is the most heavily customized. Its speller algebra accepts:
+- input without diacritics or tones (=vietnam= → việt nam), using
+  =fuzz= so complete spellings still rank first
+- tone keys at the end of the syllable, Unikey-style (=vieetj=)
+- =uow= for =uwow= (ươ) and a bare =w= for ư (=chwa= → chưa)
+- first-letter abbreviations
+
+* m17n (pinyin with tone marks)
+** Purpose
+The =zh-pinyin-vi= input method types Hanyu Pinyin *romanization* with
+tone marks, not Hanzi. Tones are typed after the vowel with
+Vietnamese-Telex-style letters, so it is easy to use next to Bamboo:
+
+| Tone      | Letter key | Symbol key | Example     |
+|-----------+------------+------------+-------------|
+| 1 (ā)     | =j=        | =;=        | =maj= → mā  |
+| 2 (á)     | =s=        | =/=        | =mas= → má  |
+| 3 (ǎ)     | =r=        | =,=        | =mar= → mǎ  |
+| 4 (à)     | =f=        | =.=        | =maf= → mà  |
+
+The =; / , .= keys were added recently ("Try terra-pinyin tones for
+pinyin-vi") to match terra_pinyin's symbol tone keys. Vowels come from
+the stock =(zh pinyin)= map.
+
+The Rime schemas =pinyin_telex= and =lumen_pinyin= cover the same need;
+m17n's advantage is that it is small and has no candidate window.
+
+** Built from source
+None of the m17n stack is packaged here. All three repos live in
+=~/.local/repos/m17n/=:
+| Repo          | Upstream                                       | State                                                            |
+|---------------+------------------------------------------------+------------------------------------------------------------------|
+| =m17n-lib=    | =git.savannah.gnu.org/git/m17n/m17n-lib.git=   | detached at =9c46415= (v1.8.7)                                    |
+| =m17n-db=     | =github.com/mike-fabian/m17n-db=               | detached at =f8ccbc8= (local commit on 1.8.19); branch =lazytangent/zh-pinyin-vi= |
+| =fcitx5-m17n= | =github.com/fcitx/fcitx5-m17n=                 | =master=                                                          |
+
+Installed results, none owned by pacman:
+- =/usr/lib/libm17n.so.0=, =/usr/lib/libm17n-core.so.0=
+- =/usr/lib/fcitx5/libm17n.so= (the fcitx5 addon)
+- =/usr/share/m17n/= (214 =.mim= files, including =zh-pinyin-vi.mim= and its icon)
+- A second copy of =zh-pinyin-vi.mim= in =/usr/local/share/m17n/= (same content)
+
+=conf/m17n.conf= has only the defaults (=EnableDeprecated=False=).
+
+** Updating the mim
+#+begin_src bash
+  cd ~/.local/repos/m17n/m17n-db
+  $EDITOR MIM/zh-pinyin-vi.mim
+  sudo install -m644 MIM/zh-pinyin-vi.mim /usr/share/m17n/
+  fcitx5-remote -r
+#+end_src
+
+** Caveats
+- Because these files are unowned, =pacman -S m17n-lib m17n-db= (or an
+  AUR =fcitx5-m17n=) will fail with file conflicts. Remove the
+  hand-installed files first, or switch to packages and keep only the
+  custom =.mim=. m17n also reads =~/.m17n.d/=, which works for a
+  per-user mim.
+- =m17n-db= is in a detached HEAD. Commit to
+  =lazytangent/zh-pinyin-vi= so the tone-key change isn't lost.
+- Two copies of the mim (=/usr= and =/usr/local=) can drift apart.
+  Keep just one.
+
+* Mozc / Japanese (brief)
+Only in the "Default" group. =conf/mozc.conf=: starts in Hiragana,
+vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
+=keyboard-jp-kana= is there for direct kana layout input.
+
+* Troubleshooting
+- =fcitx5-diagnose= shows frontends, connected apps and env var
+  problems.
+- =~/.config/fcitx5/crash.log= exists (from September). Check it if
+  fcitx5 disappears.
+- Rime not picking up changes → redeploy. If it still doesn't, delete
+  =~/.local/share/fcitx5/rime/build/= and redeploy.
+- An app not getting input → check whether it runs native Wayland or
+  XWayland. XWayland apps use XIM through =XMODIFIERS=.
+
+* Open questions / TODO
+- [ ] Rename groups by purpose; decide whether "Secondary" is still needed.
+- [ ] Decide between m17n =zh-pinyin-vi= and Rime =pinyin_telex= / =lumen_pinyin= for romanization.
+- [ ] Try =fcitx5-lotus= against Bamboo, or uninstall it.
+- [ ] Should =nom_viet= go back into =schema_list=?
+- [ ] Move the Rime user dir and fcitx5 config into the dotfiles repo (see [[file:dotfiles.org][dotfiles.org]]).
+- [ ] Write down build/install commands for the m17n repos.
