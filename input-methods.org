@@ -367,8 +367,66 @@ initials, e.g. ㄱ + ㅅ → ㄳ), =WordCommit=False=, =HanjaMode=False=.
 Restart with =fcitx5 -r= after editing.
 
 * Rime (Chinese, Nôm)
+Notes below are from the sources of the installed versions:
+fcitx5-rime 5.1.16 (=ce38ca9=) and librime 1.17.0. For more detail, see
+[[file:rime.org][rime.org]] (pipeline, file formats, spelling algebra, writing a
+schema) and [[file:librime-internals.org][librime-internals.org]] (librime's code: keypress loop,
+deploy, translators, config compiler).
+
+** How it works
+Rime has the same two layers as Bamboo and Hangul, but the engine knows
+no language at all:
+- =fcitx5-rime= (=/usr/lib/fcitx5/librime.so=) sends keys and draws what
+  comes back.
+- =librime= runs an input method described entirely by YAML files: a
+  *schema* (which components run) and usually a *dictionary* (code →
+  text). Hanzi, toned pinyin and Vietnamese Telex here are all the same
+  engine with different schemas.
+
+For each key press (=src/rimestate.cpp=):
+
+#+begin_example
+fcitx key → api->process_key(session, sym, mask)
+            librime: processors → segmentors → translators → filters
+          → api->get_commit()    text to commit, if any
+          → api->get_context()   preedit + candidate menu (page, labels)
+          → api->get_status()    schema name, ascii/latin mode for the tray
+#+end_example
+
+Inside librime the schema's =engine:= block lists the components:
+- *Processors* see the raw key first. They handle it (e.g. =speller=
+  appends a letter, =selector= picks a candidate), pass it on, or reject
+  it so the app gets it.
+- *Segmentors* split the input into tagged spans.
+- *Translators* look each span up in the dictionary.
+- *Filters* reorder or rewrite the candidates (OpenCC simplification,
+  Lua filters).
+
+Unlike Bamboo and Hangul, Rime always builds a candidate list. To
+behave like Bamboo, =viet_telex= drops the selector and commits on
+space with =lua/viet_space.lua= (see below).
+
+*Deploying.* librime doesn't read the YAML on each key. Deploying
+compiles the YAML into =build/=: merged config files, plus each
+dictionary as memory-mapped tables and a trie of every accepted
+spelling. Typing only does lookups in those files.
+- On fcitx5 start and on reload (=fcitx5 -r=), fcitx5-rime calls
+  =start_maintenance(false)=: a quick check that rebuilds only files
+  whose source changed.
+- "Deploy" in the tray/schema menu runs =start_maintenance(true)=: a
+  full check of everything.
+- While a deploy runs, keys are passed through untouched, and a "Rime
+  is under maintenance" notification shows.
+
+*Learning.* Every commit updates the schema's =*.userdb/= (LevelDB), so
+phrases you pick move up. Scores decay over a few hundred commits; see
+[[file:librime-internals.org][librime-internals.org]].
+
 ** Where things live
-- Shared data (from pacman): =/usr/share/rime-data/=
+Rime reads from two directories, which fcitx5-rime passes to librime at
+startup (=rimeengine.cpp=, =rimeStart=):
+- Shared data (from pacman): =/usr/share/rime-data/= (compiled in as
+  =RIME_DATA_DIR=)
 - User data: =~/.local/share/fcitx5/rime/=
   - =default.custom.yaml=: which schemas are enabled
   - =*.custom.yaml=: patches to packaged schemas
@@ -378,6 +436,48 @@ Restart with =fcitx5 -r= after editing.
   - =sync/=: Rime sync directory
 - Fcitx side: =~/.config/fcitx5/conf/rime.conf= (defaults; no deploy
   hotkey set)
+
+*User files only.* Everything can be configured without touching
+=/usr/share/rime-data=:
+- A file in the user dir with the same name as a shared one replaces
+  it (a user =terra_pinyin.schema.yaml= wins over the packaged one).
+- A =<name>.custom.yaml= with a =patch:= block changes single keys of
+  =<name>.yaml= / =<name>.schema.yaml= and survives package updates.
+  That's how =default.custom.yaml= and =terra_pinyin.custom.yaml= work
+  here.
+- New schemas and dictionaries just go in the user dir and get listed
+  in =schema_list=.
+
+*Per-app options* (=fcitx5.yaml=). fcitx5-rime ships
+=/usr/share/rime-data/fcitx5.yaml= with an empty =app_options:= map.
+At deploy it reads =app_options=, and when you focus an app whose
+program name matches a key, it sets those Rime options on the session.
+For example, start in ASCII mode in a terminal:
+
+#+begin_src yaml
+# ~/.local/share/fcitx5/rime/fcitx5.custom.yaml
+patch:
+  app_options/foot:
+    ascii_mode: true
+#+end_src
+
+*=rime.conf=* (fcitx side, all defaults here):
+
+| Option                             | Default               | Effect                                                   |
+|------------------------------------+-----------------------+----------------------------------------------------------|
+| =PreeditMode=                      | Composing text        | Inline text: raw input, commit preview, or none          |
+| =InputState=                       | All                   | Share one Rime session across all apps or per app/window |
+| =SwitchInputMethodBehavior=        | Commit commit preview | What happens to unfinished input when you switch IM      |
+| =PreeditCursorPositionAtBeginning= | True                  | Keep the inline cursor at the start                      |
+| =LatinModeNameFromSchema=          | False                 | Use the schema's name for ASCII mode in the tray         |
+| =Deploy=                           | (none)                | Hotkey for Deploy                                        |
+| =Synchronize=                      | (none)                | Hotkey for syncing =sync/=                               |
+
+Program names fcitx sees (for =app_options= keys) are listed by
+=busctl --user call org.fcitx.Fcitx5 /controller
+org.fcitx.Fcitx.Controller1 DebugInfo=; here they include =foot=,
+=emacs=, =firefox-developer-edition= and
+=org.qutebrowser.qutebrowser=.
 
 After editing any YAML, *redeploy*: use "Deploy" in the Rime tray
 menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
