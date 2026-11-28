@@ -1,9 +1,9 @@
 #+title: Multilingual Input with Fcitx5
 #+date: 2026-11-28
 
-DRAFT. This describes the input method setup on the Arch/Sway laptop as
-it stands now: which engine handles which language, where each piece is
-configured, and what was built by hand.
+DRAFT. This is the input method setup on the Arch/Sway laptop as it
+stands now. It covers which engine handles which language, where each
+piece is configured, and what was built by hand.
 
 * Overview
 Fcitx5 is the input method framework. It talks to applications and
@@ -196,7 +196,7 @@ copies are installed in =~/.local/share/fcitx5/rime/=.
 | Input        | Output     | Notes                                       |
 |--------------+------------+---------------------------------------------|
 | =ma;= =ma/= =ma,= =ma.= | mā má mǎ mà | commits as soon as the tone key is typed |
-| =ma= + =1=–=5= | mā … ma  | toneless: menu is always in tone order, 5 = neutral |
+| =ma= + =1= to =5= | mā … ma | toneless: menu is always in tone order, 5 = neutral |
 | =zhong;guo/= | zhōngguó   | syllables run together                      |
 | =xi,huan5=   | xǐhuan     | neutral tone through the menu               |
 | =lv.= =nv,=  | lǜ nǚ      | =v= for ü                                   |
@@ -211,8 +211,8 @@ separator is needed. Toneless input with ='= (=xi'an=) is not supported.
 
 How it works:
 - *Dictionary*: =rime/gen_pinyin_tones.py= reads every syllable code from
-  =/usr/share/rime-data/terra_pinyin.dict.yaml= (=zhong1=, =lv4=, …),
-  adds m/n/ng/hm/hng, and writes all five tones of each base syllable,
+  =/usr/share/rime-data/terra_pinyin.dict.yaml= (=zhong1=, =lv4=, …) and
+  adds m/n/ng/hm/hng. It writes all five tones of each base syllable,
   plus capitalized twins, to =pinyin_tones.dict.yaml= (~4,250 entries).
   Weights go down with the tone number, so the toneless menu is always
   in tone order.
@@ -263,8 +263,8 @@ in =rime/= (=viet_telex.schema.yaml=, =gen_viet_telex.py=, =lua/=).
 
 How it works:
 - *Dictionary*: =gen_viet_telex.py= builds every syllable from onsets ×
-  rhymes × 6 tones with the quốc ngữ spelling rules (c/k/qu, g/gh,
-  ng/ngh, gi, yê; stop finals only take sắc/nặng). It writes all the
+  rhymes × 6 tones. It follows the quốc ngữ spelling rules (c/k/qu, g/gh,
+  ng/ngh, gi, yê), and stop finals only take sắc/nặng. It writes all the
   Telex spellings listed above for each one, plus a capitalized twin:
   ~101k entries, 33k distinct syllables. The rare =oong=/=ooc= rhymes
   (boong) rank below ô, so =voong= → vông.
@@ -380,8 +380,8 @@ Not documented: m17n-lib's =configure= takes the system directory from
 whatever =m17n-db= script is first on =PATH=, not from its own
 =--prefix=. The old source build ran into this. A leftover
 =/usr/local/bin/m17n-db= made a =--prefix=/usr= build of m17n-lib read
-only =/usr/local/share/m17n=, while =make install= of m17n-db wrote
-to =/usr/share/m17n=, so mim edits installed there were never loaded.
+only =/usr/local/share/m17n=. But =make install= of m17n-db wrote to
+=/usr/share/m17n=, so mim edits installed there were never loaded.
 
 *Verified 2026-11-28* with a small test program linked against the
 packaged library (=minput_open_im= on =zh pinyin-vi=, feeding keys):
@@ -439,9 +439,9 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
   problems.
 - =~/.config/fcitx5/crash.log= exists (from September). Check it if
   fcitx5 disappears.
-- Rime not picking up changes → redeploy. If it still doesn't, delete
+- Rime not picking up changes: redeploy. If it still doesn't, delete
   =~/.local/share/fcitx5/rime/build/= and redeploy.
-- An app not getting input → check whether it runs native Wayland or
+- An app not getting input: check whether it runs native Wayland or
   XWayland. XWayland apps use XIM through =XMODIFIERS=.
 
 * Open questions / TODO
