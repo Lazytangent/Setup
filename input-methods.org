@@ -204,6 +204,8 @@ has 5 tones).
 | Space, =Return=      | Pick the highlighted candidate                      |
 | =Shift+Return=       | Commit the typed letters as they are (=ni=, not 你) |
 | Arrows, Tab          | Move the highlight                                  |
+| ~=~, Page Down       | Next page (other keys depend on the schema, below)  |
+| ~-~, Page Up         | Previous page (same caveat)                         |
 
 Rime's selector maps only plain keys to slots, and only 10 of them
 (=1234567890=). It ignores Ctrl. So =lua/select_extra.lua= runs first
@@ -222,9 +224,32 @@ to 15 would show 1 to 5 again. =alternative_select_labels= labels them
 the reverse: Return commits the letters. Both terra_pinyin and
 pinyin_tones have the processor and the bindings.
 
-Paging: =Page_Up= / =Page_Down= everywhere. In terra_pinyin ~=~ pages
-forward. ~-~ and =,= page back, and =.= pages forward, but only once
-you're already paging. Before that, ~-~ and =.= are tone keys.
+*** Paging keys
+The selector itself handles Page Up and Page Down, so they work in
+every schema. The other paging keys come from =key_binder=, which
+rewrites them into =Page_Up= / =Page_Down=. A schema gets them only if
+its =key_binder= section has =import_preset: default=. The stock
+=default.yaml= turns on these groups from =key_bindings.yaml=:
+
+| Next page | Previous page                    | Group                      |
+|-----------+----------------------------------+----------------------------|
+| ~=~       | ~-~                              | =paging_with_minus_equal=  |
+| =.=       | =,= (only once already paging)   | =paging_with_comma_period= |
+| =Ctrl+v=  | =Ctrl+y=, =Alt+v=                | =emacs_editing=            |
+
+How it works in each schema:
+
+- *nom_viet*, *pinyin_dpfly*: all of the table above.
+- *terra_pinyin*, *pinyin_tones*: ~-~ =,= =.= are tone keys, so the
+  schema rebinds them. On the first page ~-~ and =.= type tones 1 and
+  4. They page (back and forward) only after you've left page 1. To
+  get off page 1, use ~=~, Page Down or =Ctrl+v=.
+- *viet_telex*: only Page Up / Page Down. The schema lists the
+  =key_binder= processor but has no =key_binder:= section, so no
+  bindings load.
+
+With the vertical list, ↓ moves the highlight one candidate at a time
+and does not page.
 
 ** terra_pinyin customizations (=terra_pinyin.custom.yaml=)
 - Uses the extended dictionary =terra_pinyin.extended=, which imports
