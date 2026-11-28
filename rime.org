@@ -1,0 +1,218 @@
+#+title: How Rime Works, and Writing a Schema
+#+date: 2026-11-28
+
+This explains how Rime (librime) works inside, and what goes into a new
+schema. The examples come from the two schemas in this repo under
+=rime/=: =viet_telex= (Vietnamese Telex) and =pinyin_tones= (toned pinyin
+romanization). For how Rime is installed and set up on this machine
+(enabled schemas, candidate menu, patches), see the Rime section of
+[[file:input-methods.org][input-methods.org]].
+
+* The idea
+librime is a generic engine and knows nothing about any language. Each
+input method is a *schema*: a YAML file that says which components run
+and how they are set up. Most schemas also have a *dictionary* that maps
+typed codes to output text. fcitx5-rime only passes key events to
+librime and shows whatever librime gives back.
+
+So one engine can do Hanzi, Nôm, toned pinyin and Vietnamese Telex.
+Only the schema files differ.
+
+* The pipeline
+Each keypress goes through four kinds of component, in the order the
+schema's =engine:= block lists them.
+
+| Stage       | Job                                                                                       | Examples                                                                    |
+|-------------+-------------------------------------------------------------------------------------------+-----------------------------------------------------------------------------|
+| processors  | Get the raw key first. Each one handles it, rejects it (the app gets it) or passes it on. | =ascii_composer=, =key_binder=, =speller=, =selector=, =navigator=, =express_editor= |
+| segmentors  | Split the input string into segments and tag each one (=abc=, =punct=, ...).              | =ascii_segmentor=, =abc_segmentor=, =punct_segmentor=, =fallback_segmentor=  |
+| translators | Turn each segment into candidates, usually by looking it up in the dictionary.           | =table_translator=, =script_translator=, =punct_translator=                  |
+| filters     | Rewrite, reorder or drop candidates before they are shown.                                | =simplifier= (OpenCC), =uniquifier=, Lua filters                             |
+
+After the filters, the result is either a candidate menu or a commit.
+Settings in =default.custom.yaml= (page size, select labels) apply at
+this last step, for every schema.
+
+The main processors:
+- =ascii_composer=: Shift (or Caps Lock) switches to plain ASCII typing.
+- =key_binder=: remaps keys depending on state (=has_menu=, =paging=, ...).
+- =speller=: adds letters from =speller/alphabet= to the input.
+- =selector=: picks a candidate with number keys, and pages the menu.
+- =navigator=: moves the cursor inside the input with the arrow keys.
+- =express_editor= / =fluid_editor=: Enter, Backspace, Escape and Space.
+
+A processor returns one of three results. /Accepted/ means it handled
+the key. /Rejected/ means the key goes to the application. /Noop/ means
+the next processor gets it. Lua processors return the same values
+(=kRejected = 0=, =kAccepted = 1=, =kNoop = 2=).
+
+** Example: viet_telex
+#+begin_src yaml
+  engine:
+    processors:
+      - ascii_composer
+      - speller
+      - lua_processor@*viet_space   # space: commit, then type the space
+      - express_editor
+    segmentors:
+      - ascii_segmentor
+      - abc_segmentor
+      - fallback_segmentor
+    translators:
+      - table_translator            # tieengs -> tiếng
+    filters:
+      - lua_filter@*viet_preedit    # inline preedit shows tiếng, not tieengs
+#+end_src
+
+There is no =selector= or =navigator=, so digits and arrow keys go
+straight to the application, as in Bamboo. Rime is used here as a
+transliterator, not a candidate picker.
+
+* The files
+All of these live in the user data dir, =~/.local/share/fcitx5/rime/=.
+Files there take priority over the shared ones in
+=/usr/share/rime-data/=.
+
+| File                  | Purpose                                                                             |
+|-----------------------+-------------------------------------------------------------------------------------|
+| =<id>.schema.yaml=    | Pipeline, speller, translator options, key bindings, switches                       |
+| =<id>.dict.yaml=      | Dictionary: a YAML header, then rows of =text<TAB>code<TAB>weight=                   |
+| =default.custom.yaml= | =patch: schema_list:= decides which schemas appear in the switcher                  |
+| =<id>.custom.yaml=    | Patches a schema you don't own without editing it (e.g. =terra_pinyin.custom.yaml=) |
+| =lua/*.lua=           | librime-lua components, used as =lua_processor@*name= or =lua_filter@*name=         |
+| =build/=              | Compiled output from deploy. Safe to delete.                                        |
+| =*.userdb/=           | What each schema learned from your choices                                          |
+
+** Dictionary format
+#+begin_example
+  # Rime dictionary
+  # encoding: utf-8
+  ---
+  name: viet_telex
+  version: "0.1"
+  sort: by_weight
+  use_preset_vocabulary: false
+  ...
+
+  tiếng	tieengs	2
+  tiếng	tieesng	2
+#+end_example
+
+- The column order is *text first, code second*. It is easy to swap them
+  by mistake.
+- =name:= must equal the file name without =.dict.yaml=, and must match
+  =translator/dictionary= in the schema.
+- =weight= orders candidates when one code has several matches.
+- =use_preset_vocabulary: true= pulls in word frequencies from
+  =essay.txt= (=rime-essay=). That is useful for Chinese and pointless
+  for a romanization table.
+
+** Deploy
+librime does not read the YAML at runtime. *Deploying* compiles each
+dictionary into binary tables in =build/= (=.table.bin=, =.prism.bin=,
+=.reverse.bin=) and writes the final schema files there with patches
+applied. Until you redeploy, edits do nothing. To deploy, use "Deploy"
+in the Rime tray menu, or reload fcitx5 (=fcitx5-remote -r=).
+
+* Covering every way to type something
+Most input methods accept more than one spelling for the same output.
+There are two ways to handle that.
+
+** Spelling algebra
+Write each code once in the dictionary. Then add regex rules under
+=speller/algebra:= that create the other accepted spellings from it:
+- =derive/a/b/= adds the rewritten spelling and keeps the original.
+- =xform/a/b/= replaces the original.
+- =erase/a/= drops spellings that match.
+- =abbrev/a/b/= adds a spelling that only works as an abbreviation.
+- =xlit abc xyz= swaps single characters.
+
+=pinyin_tones= reads the =terra_pinyin= syllable codes (=zhong1=, =lv4=)
+and uses algebra to turn tone digits into tone keys:
+#+begin_src yaml
+  algebra:
+    - derive/^([nlNL])ve/$1ue/
+    - derive/^([A-Za-z]+)[0-5]$/$1/   # toneless spelling matches every tone
+    - 'erase/^.*5$/'
+    - 'xlit 1234 -/<\'                # tone digits -> tone keys
+    - 'derive/^(.*)-$/$1;/'
+    - 'derive/^(.*)<$/$1,/'
+    - 'derive/^(.*)\\$/$1./'
+#+end_src
+
+=translator/preedit_format= uses the same rule syntax, but only to
+change what the inline input /looks like/ (=lv= shown as =lü=).
+
+** Generating every variant
+Write a script that prints every accepted spelling as its own row.
+=viet_telex= does this with =rime/gen_viet_telex.py=. In Telex the tone
+key can come after any vowel and =w= / the second =d= can come late
+(=nguwowif=, =nguoiwf=, =duowcjd=), and writing algebra rules for every
+order would be hard to get right. The script makes about 100k rows
+instead, and each row is easy to check.
+
+Use algebra when the variants follow a few simple patterns. Use a
+generator when they combine in many orders.
+
+* Writing a new schema
+1. *Choose the model.* Does the user pick from candidates (pinyin), or
+   do keystrokes turn straight into output (Telex)? This choice drives
+   every setting below.
+2. *Build the dictionary.* Write it by hand, generate it with a script,
+   or reuse codes from an installed dict (=pinyin_tones= does this with
+   =terra_pinyin=). Pick algebra or a generator for the variants.
+3. *Write the schema.* At minimum:
+   #+begin_src yaml
+     schema:
+       schema_id: my_schema      # must match the file name
+       name: My Schema
+       version: "0.1"
+     engine:
+       processors: [ ascii_composer, speller, selector, navigator, express_editor ]
+       segmentors: [ ascii_segmentor, abc_segmentor, fallback_segmentor ]
+       translators: [ table_translator ]
+     speller:
+       alphabet: abcdefghijklmnopqrstuvwxyz
+       delimiter: " '"
+     translator:
+       dictionary: my_schema     # must match the dict's name:
+   #+end_src
+4. *Add Lua* for anything the built-in components can't do. The script
+   goes in =lua/<name>.lua= and returns a function.
+5. *Install.* Copy the files to =~/.local/share/fcitx5/rime/=, add the
+   id to =schema_list= in =default.custom.yaml=, and deploy.
+6. *Test.* Switch to it with =Ctrl+`=. If it isn't in the list, check
+   the logs (below).
+
+* Settings that are easy to get wrong
+- =speller/delimiter=: the default includes space, so space splits
+  syllables instead of committing. =viet_telex= sets it to a backtick
+  so that space reaches its Lua processor.
+- Space and the editors: =express_editor= always swallows space. To
+  commit /and/ type the space, a processor has to run before the editor,
+  commit, and return =kRejected=. That is what =lua/viet_space.lua= does.
+- =table_translator= vs =script_translator=: =script_translator= builds
+  phrases from syllables (pinyin sentences). =table_translator= matches
+  whole codes. Only =table_translator= supports =speller/auto_select=,
+  which =pinyin_tones= uses to commit as soon as a tone key is typed.
+- =enable_user_dict=, =enable_sentence=, =enable_completion=: turn these
+  off for a fixed table. Otherwise Rime learns from your choices and
+  offers longer matches as you type.
+- =full_shape=: this switch is shared across schemas (saved in
+  =user.yaml=). Set =reset: 0= so that Latin output doesn't come out
+  full-width (=ｍā=).
+- =key_binder=: with a menu open, the default preset maps =-= and ~=~ to
+  page up/down. If a schema uses those keys as input, it needs
+  =when: has_menu= overrides (see =pinyin_tones.schema.yaml=).
+
+* Debugging
+- librime writes its logs to =/tmp/rime.*.log=. YAML errors, missing
+  dictionaries and Lua errors show up there, mostly in the =WARNING=
+  and =ERROR= files.
+- If a schema is missing from the switcher, look for a YAML syntax
+  error, a mismatched =schema_id= or dict =name:=, or an id that isn't
+  in =schema_list=.
+- If changes don't show up, you haven't redeployed. Deleting =build/=
+  forces a full rebuild.
+- To test a dictionary without typing, grep the generated
+  =.dict.yaml= for the code.
