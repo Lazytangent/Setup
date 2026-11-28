@@ -740,10 +740,147 @@ Check afterwards:
   strings /usr/lib/libm17n-core.so.0 | grep share/m17n                     # /usr/share/m17n
 #+end_src
 
-* Mozc / Japanese (brief)
+* Mozc (Japanese)
 Only in the "Default" group. =conf/mozc.conf=: starts in Hiragana,
 vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 =keyboard-jp-kana= is there for direct kana layout input.
+
+Notes below are from the sources of the installed version,
+fcitx5-mozc 3.35.6354.2: google/mozc tag =3.35.6354= (=0136c357=) for the
+engine, and the fcitx/mozc fork's =src/unix/fcitx5/= for the fcitx5
+module.
+
+** How it works
+Unlike Bamboo and Hangul, the engine runs in its own process. The
+package installs three programs:
+
+| Program                          | Role                                                  |
+|----------------------------------+-------------------------------------------------------|
+| =/usr/lib/fcitx5/fcitx5-mozc.so= | fcitx5 module: sends keys, draws preedit and candidates |
+| =/usr/lib/mozc/mozc_server=      | The engine: keymap, kana, conversion, learning        |
+| =/usr/lib/mozc/mozc_tool=        | Qt GUI for settings and the user dictionary           |
+
+The module talks to the server over a Unix socket in the abstract
+namespace, =@tmp/.mozc.<key>.session=. The key comes from
+=~/.config/mozc/.session.ipc=. The client starts =mozc_server= when it
+needs it, and one server serves every app. Arch builds the IPC client;
+the in-process =mozc_direct_client= is only used with the
+=without_server= build flag.
+
+For each key press:
+
+#+begin_example
+fcitx key → KeyEvent protobuf ──IPC──▶ mozc_server
+            session state + keymap → command (Convert, Commit, ...)
+            composer: romaji → kana     converter: kana → kanji
+          ◀── Output protobuf: preedit, candidates, result
+fcitx5-mozc → setClientPreedit / candidate list / commitString
+#+end_example
+
+The server is a state machine. The state picks which part of the keymap
+applies:
+- *DirectInput*: IME off.
+- *Precomposition*: IME on, nothing typed.
+- *Composition*: kana being typed.
+- *Conversion*: converting to kanji.
+- *Suggestion* / *Prediction*: the automatic candidate list.
+
+The steps for one phrase:
+1. *Composition.* The composer turns romaji into hiragana as you type
+   (=preedit_method: ROMAN=; =KANA= is for a kana keyboard). With
+   =use_realtime_conversion= the server also shows suggestions from the
+   dictionary and your history.
+2. *Conversion.* Space (=Convert=) sends the kana to the converter. It
+   builds a lattice of every dictionary word that matches part of the
+   reading and finds the cheapest path through it (Viterbi, using word
+   costs and connection costs between parts of speech). The cheapest
+   path gives the segments and the first candidate for each.
+3. *Rewriters* add more candidates: katakana and half/full-width forms,
+   dates, numbers, symbols, emoji, emoticons, a calculator (=1+2== →
+   3), zip codes. Each one has a =use_*_conversion= switch.
+4. *Editing segments.* Left/Right move between segments,
+   Shift+Left/Right make the current one shorter or longer, and
+   Space/Down cycle its candidates.
+5. *Commit.* Enter commits. The learning databases record what you
+   chose.
+
+The system dictionary is built into =mozc_server= (23 MB; the package
+ships no data file), so you can't swap it. You add words with the user
+dictionary instead.
+
+** Configuration (user files only)
+Mozc keeps everything in one profile directory and has no system
+config file. It uses =~/.mozc= if that exists, otherwise
+=$XDG_CONFIG_HOME/mozc=, otherwise =~/.config/mozc=
+(=base/system_util.cc=). Here it's =~/.config/mozc=.
+
+| File                          | What                                                      |
+|-------------------------------+-----------------------------------------------------------|
+| =config1.db=                  | All engine settings (binary =mozc.config.Config= protobuf) |
+| =user_dictionary.db=          | Your words (created when you first add one)                |
+| =.history.db=                 | Prediction history, encrypted with =.encrypt_key.db=       |
+| =segment.db=                  | Learned candidate choices per reading                      |
+| =boundary.db=                 | Learned segment boundaries (from Shift+Left/Right)         |
+| =cform.db=                    | Old character-form history; 3.35 moves it into the history store |
+| =.session.ipc=, =.server.lock= | IPC key and lock for the running server                   |
+
+There are two layers of settings:
+- =~/.config/fcitx5/conf/mozc.conf= holds the module's options:
+  =InitialMode=, =InputState= (shared state), =Vertical=, =ExpandMode=,
+  =ExpandKey=, =PreeditCursorPositionAtBeginning=. fcitx5 reads this
+  file.
+- =~/.config/mozc/config1.db= holds everything the server does: keymap,
+  romaji table, punctuation, suggestions, learning, the conversion
+  switches. =mozc_tool= edits it.
+
+The GUI tools (also in the Mozc tray menu and in =fcitx5-configtool=
+→ Mozc):
+
+#+begin_src sh
+/usr/lib/mozc/mozc_tool --mode=config_dialog          # settings, keymap editor
+/usr/lib/mozc/mozc_tool --mode=dictionary_tool        # user dictionary
+/usr/lib/mozc/mozc_tool --mode=word_register_dialog   # add one word
+#+end_src
+
+*Current settings.* =config1.db= here has =session_keymap: CUSTOM=,
+but the table is the stock MS-IME keymap (=data/keymap/ms-ime.tsv=)
+with only the two =ReportBug= entries (F1, F3) removed. So the keys
+work like MS-IME, which is also the Linux default. Some MS-IME keys:
+
+| Key                          | State       | Command                        |
+|------------------------------+-------------+--------------------------------|
+| Space / Henkan               | Composition | Convert                        |
+| Space / Down                 | Conversion  | Next candidate                 |
+| Shift+Left / Shift+Right     | Conversion  | Shrink / expand segment        |
+| Left / Right                 | Conversion  | Previous / next segment        |
+| Tab                          | Composition | Predict and convert            |
+| F6 / F7 / F8 / F9 / F10      | Composition | Hiragana / katakana / half-width / full-width / half-width alnum |
+| Ctrl+Down                    | Conversion  | Commit only the first segment  |
+| Ctrl+Delete                  | Prediction  | Remove the selected suggestion from history |
+| Muhenkan                     | Composition | Switch kana type               |
+| Hankaku/Zenkaku              | any         | IME on/off                     |
+
+*Editing =config1.db= without the GUI.* The file is a plain
+serialized protobuf, and =protoc= can turn it into text and back. A
+decode followed by an encode gives a byte-identical file. You need
+=config.proto= from the Mozc source at the matching tag; it has no
+imports:
+
+#+begin_src sh
+curl -LO https://raw.githubusercontent.com/google/mozc/3.35.6354/src/protocol/config.proto
+protoc --decode=mozc.config.Config config.proto < ~/.config/mozc/config1.db > mozc-config.txt
+# edit mozc-config.txt, then:
+protoc --encode=mozc.config.Config config.proto < mozc-config.txt > ~/.config/mozc/config1.db
+pkill -x mozc_server     # it restarts on the next key and reads the new file
+#+end_src
+
+The custom keymap is stored inside =config1.db= as
+=custom_keymap_table=: a TSV string of =status\tkey\tcommand= lines.
+There's no separate keymap file. Mozc writes =keymap.tsv= only as a
+debug dump.
+
+Back up the =*.db= learning files with the config if you move to a new
+machine. =.history.db= only works together with =.encrypt_key.db=.
 
 * Troubleshooting
 - =fcitx5-diagnose= shows frontends, connected apps and env var
