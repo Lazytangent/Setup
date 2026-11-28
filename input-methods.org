@@ -378,6 +378,9 @@ job with the same =; / , .= keys. The older =pinyin_telex= and
 =lumen_pinyin= schemas are close too. m17n's remaining advantages are
 the =j/s/r/f= letter tones and its own slot in the fcitx5 group.
 
+How the engine turns keys into text (maps, states, the walkthrough of
+=mang;=, debugging) is in [[file:m17n.org][m17n.org]].
+
 ** Packages plus a per-user override
 Everything comes from pacman (=extra=): =m17n-lib= 1.8.7,
 =m17n-db= 1.8.19 and =fcitx5-m17n= 5.1.8. =conf/m17n.conf= has only the

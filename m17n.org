@@ -1,0 +1,239 @@
+#+title: How m17n Works, and Reading a .mim
+#+date: 2026-11-28
+
+This explains how the m17n input method engine works inside, using the
+one method this machine uses, =zh-pinyin-vi= (toned pinyin
+romanization). For how m17n is installed here, the =~/.m17n.d=
+override and how database files are found, see the m17n section of
+[[file:input-methods.org][input-methods.org]]. For the Rime equivalent, see
+[[file:rime.org][rime.org]].
+
+* The idea
+m17n-lib is a generic interpreter. Each input method is a plain-text
+=.mim= file written in a small Lisp-like language. The file describes a
+state machine driven by keys. Nothing is compiled per language: the
+packaged =m17n-db= has 213 =.mim= files (Vietnamese, Thai, Devanagari,
+IPA, pinyin and more), and all of them run on the same library.
+
+Compared with Rime: Rime is a pipeline of components plus a
+dictionary. m17n is closer to a programmable keyboard layout. It has no
+dictionary lookup by default, just key sequences, candidate lists and
+a few variables.
+
+* The layers
+#+begin_example
+  keys -> fcitx5 -> fcitx5-m17n (addon) -> m17n-lib (interpreter) -> text
+                                                ^
+                                   .mim files from m17n-db (data)
+#+end_example
+
+| Layer         | Package       | Job                                                                                      |
+|---------------+---------------+------------------------------------------------------------------------------------------|
+| Data          | =m17n-db=     | =.mim= input methods, charset maps, icons, in =/usr/share/m17n/=                          |
+| Interpreter   | =m17n-lib=    | Loads a method (=minput_open_im=), takes each key, keeps the preedit and produced text   |
+| fcitx5 addon  | =fcitx5-m17n= | Wraps every =.mim= it finds as an fcitx5 engine, e.g. =m17n_zh_pinyin-vi=                 |
+
+The interpreter keeps two buffers per input context:
+- *Preedit*: text still being composed. fcitx5 shows it underlined.
+- *Produced*: text that is finished and goes to the application.
+
+* Inside a .mim
+A method has a header, one or more *maps*, and *states*. This is the
+whole of =~/.m17n.d/zh-pinyin-vi.mim= without its comments:
+
+#+begin_src lisp
+  (input-method zh pinyin-vi)
+  (description "Input method for Chinese Pinyin characters. ...")
+  (title "PinYinVi")
+
+  (map
+   (tone
+    ("j" (select 1)) ("s" (select 2)) ("r" (select 3)) ("f" (select 4))
+    (";" (select 1)) ("/" (select 2)) ("," (select 3)) ("." (select 4))))
+
+  (include (zh pinyin) map vowel)
+
+  (state
+   (init
+    (vowel (shift select)))
+   (select
+    (tone (shift init))))
+#+end_src
+
+** Header
+=(input-method zh pinyin-vi)= gives the language and name. Together
+they are the method's key in the database, so the file name doesn't
+matter to m17n-lib. Other files refer to the method as =(zh pinyin-vi)=.
+
+** Maps
+A map is a named table of rules. Each rule is a key sequence and a list
+of actions to run when that sequence is typed. Matching is
+longest-prefix: while the typed keys could still grow into a longer
+rule, m17n waits.
+
+=include= pulls a map from another method by name, not by path. Here
+it borrows =vowel= from the stock =zh-pinyin.mim=, which maps each
+pinyin final to a candidate list:
+
+#+begin_src lisp
+  ("ang"  (("ang"  "āng"  "áng"  "ǎng"  "àng" )))
+  ("v"    (("ü"    "ǖ"    "ǘ"    "ǚ"    "ǜ"   )))
+#+end_src
+
+A string or a list as an action inserts candidates into the preedit.
+Candidate 0 (=ang=) is shown first. So =zh-pinyin.mim= must stay
+installed even though =zh-pinyin-vi.mim= is overridden.
+
+** States
+A state lists which maps are active in it. After each map name come
+the *branch actions*: what to do when a rule from that map has matched
+and the match can't grow any further. The first state listed (=init=)
+is the initial state.
+
+Two actions do most of the work here:
+- =(select N)= picks candidate N from the current candidate list.
+- =(shift STATE)= moves to another state. *Shifting to the initial
+  state commits the preedit.* This method has no explicit commit
+  action. Returning to =init= is what commits.
+
+* Walkthrough: typing mang;
+1. =m= matches nothing in =init=. It is handled as an ordinary key and
+   reaches the app as =m=.
+2. =a=, =an=, =ang= each extend a rule in =vowel=. The preedit shows
+   =ang= and m17n waits, since =ang= could still become a longer final.
+3. =;= can't extend the match. The match ends and the branch action
+   runs: =(shift select)=.
+4. The same =;= is handled again, now in =select=. It matches =tone=,
+   and =(select 1)= turns the preedit into =āng=.
+5. The branch action =(shift init)= commits the preedit. The app gets
+   =māng=.
+
+If a key in =select= isn't a tone key, nothing in =select= matches.
+m17n goes back to =init= (committing the plain =ang=) and handles the
+key there.
+
+Checked on 2026-11-28 with the test program under [[*Testing a method without fcitx5][Testing a method]]:
+
+| Keys     | Result  | Why                                             |
+|----------+---------+-------------------------------------------------|
+| =mang;=  | māng    | tone 1 from the symbol key                      |
+| =mangj=  | māng    | tone 1 from the letter key                      |
+| =xiong.= | xiòng   | longest match: =iong=, not =i=                   |
+| =nv,=    | nǚ      | =v= stands for ü                                |
+| =mangx=  | mangx   | =x= isn't a tone key: plain =ang=, then =x=      |
+| =ma;;=   | mā;     | back in =init= after the first tone, so =;= is typed |
+| =mang=   | m + preedit =ang= | nothing has ended the match yet         |
+
+The trace from =MDEBUG_INPUT=1= for =ma;= shows the same steps:
+
+#+begin_example
+  [IM:zh-pinyin-vi] [init] handle `a' submap-found map-actions:   candidates("a")
+  [IM:zh-pinyin-vi] [init] handle `;' branch-actions: shift
+  [IM:zh-pinyin-vi] [init] (shift select)
+  [IM:zh-pinyin-vi] [select] handle `;' submap-found map-actions: select(1) branch-actions: shift
+  [IM:zh-pinyin-vi] [select] (shift init)
+   (commit U+0101)
+#+end_example
+
+* What bigger methods use
+=zh-pinyin-vi= only needs maps, =select= and =shift=. Methods like
+=vi-telex.mim= use more of the language:
+- *Variables and conditions*: =(set V-1 0)=, =(cond ((= @-1 ?f) ...))=.
+  Telex uses these to remember the last vowels so a later =s= can put
+  the tone mark on the right one.
+- *Preedit editing*: =insert=, =delete=, cursor moves (=@-1= is the
+  character before the cursor), and =mark= to remember a position.
+- *Surrounding text*: =@-0= tells the method whether it can read and
+  rewrite text already committed in the app.
+- *Customization*: =variable= and =command= declarations give a method
+  settings and key bindings that users can change. m17n stores those
+  changes in =~/.m17n.d/config.mic=.
+
+The full language is described in the m17n-db documentation for the
+=mim= file format (=mdbIM=).
+
+* Changing a method
+1. Copy the packaged file into the user directory, so pacman updates
+   don't overwrite the change:
+   #+begin_src bash
+     cp /usr/share/m17n/zh-pinyin-vi.mim ~/.m17n.d/
+   #+end_src
+2. Edit the copy. Keep the =(input-method ...)= line the same, or it
+   becomes a new method instead of an override.
+3. Restart fcitx5 so m17n reloads its data: =fcitx5 -rd=.
+4. Check which file was loaded (next section).
+
+A brand new method works the same way: give it a new name in the
+=(input-method LANG NAME)= line and put it in =~/.m17n.d/=. After a
+restart, fcitx5-m17n lists it as =m17n_LANG_NAME=.
+
+* Testing a method without fcitx5
+A small C program can open a method and feed it keys. It prints the
+committed text and whatever is still in the preedit. This is the one
+used for the table above; it is not kept in the repo.
+
+#+begin_src c
+  #include <m17n.h>
+  #include <stdio.h>
+
+  static void run(MInputMethod *im, const char *keys) {
+    MInputContext *ic = minput_create_ic(im, NULL);
+    MText *out = mtext(), *all = mtext();
+    for (const char *p = keys; *p; p++) {
+      char k[2] = {*p, 0};
+      MSymbol key = msymbol(k);
+      if (!minput_filter(ic, key, NULL)) {
+        mtext_del(out, 0, mtext_len(out));
+        int r = minput_lookup(ic, key, NULL, out);
+        mtext_cat(all, out);
+        if (r) mtext_cat_char(all, *p);   /* key not handled: pass it through */
+      }
+    }
+    char buf[256] = {0}, pre[256] = {0};
+    mconv_encode_buffer(Mcoding_utf_8, all, (unsigned char *)buf, 255);
+    mconv_encode_buffer(Mcoding_utf_8, ic->preedit, (unsigned char *)pre, 255);
+    printf("%-8s committed=[%s] preedit=[%s]\n", keys, buf, pre);
+    minput_destroy_ic(ic);
+  }
+
+  int main(int argc, char **argv) {
+    M17N_INIT();
+    MInputMethod *im = minput_open_im(msymbol("zh"), msymbol("pinyin-vi"), NULL);
+    if (!im) { puts("no im"); return 1; }
+    for (int i = 1; i < argc; i++) run(im, argv[i]);
+    M17N_FINI();
+    return 0;
+  }
+#+end_src
+
+#+begin_src bash
+  gcc t.c -o t $(pkg-config --cflags --libs m17n-shell)
+  ./t 'mang;' 'mangx' 'nv,'
+#+end_src
+
+Keep the produced text even when =minput_lookup= returns non-zero.
+Committing from =select= back to =init= happens on a key the method
+then doesn't handle (the =x= in =mangx=), and the committed =ang= comes
+back in that same call.
+
+* Debugging
+m17n-lib reads =MDEBUG_*= environment variables and prints traces to
+stderr:
+
+| Variable                | Shows                                                       |
+|-------------------------+-------------------------------------------------------------|
+| =MDEBUG_DATABASE=1=     | which file each method was loaded from                       |
+| =MDEBUG_INPUT=1=        | every key, the state it was handled in, actions and commits  |
+| =MDEBUG_ALL=1=          | everything                                                  |
+| =MDEBUG_OUTPUT_FILE=    | write the trace to a file instead of stderr                  |
+
+For example, this confirms the override is the file in use:
+
+#+begin_example
+  $ MDEBUG_DATABASE=1 ./t 'ma;' 2>&1 | grep pinyin
+   [DB] <input-method,zh,pinyin-vi,nil> from /home/petermai/.m17n.d/zh-pinyin-vi.mim
+   [DB] <input-method,zh,pinyin,nil> from /usr/share/m17n/zh-pinyin.mim
+#+end_example
+
+To trace inside fcitx5, start it from a terminal with the variable set:
+=MDEBUG_INPUT=1 fcitx5 -r=.

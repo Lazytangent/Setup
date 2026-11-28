@@ -1,0 +1,202 @@
+#+title: Inside librime
+#+date: 2026-11-28
+
+This explains what librime does with a schema once it has one: how a
+keypress turns into candidates, what deploying builds, and how the two
+main translators use a dictionary. It also lists the schemas the rime
+GitHub org publishes. For the user-facing side (pipeline stages, file
+layout, spelling algebra, writing a schema), see
+[[file:rime.org][rime.org]]. For setup on this machine, see the Rime section of
+[[file:input-methods.org][input-methods.org]].
+
+The source references are to librime at commit =ecc42fd= (2026-11-27).
+This machine has =librime 1.17.0=, so small details may differ.
+The repos are cloned under =~/.local/src/repos/rime/=. =librime-lua=
+lives in =hchunhui/librime-lua=, outside the rime org.
+
+* Layers
+| Layer          | Repos                                                       | Role                                                                                     |
+|----------------+-------------------------------------------------------------+------------------------------------------------------------------------------------------|
+| Front end      | =ibus-rime=, =weasel=, =squirrel=, =fcitx5-rime= (fcitx org) | Sends keys with =RimeProcessKey()= and draws the preedit, menu and commit it gets back    |
+| Engine         | =librime=                                                   | Sessions, the pipeline, dictionaries, the config compiler, the deployer                  |
+| Plugins        | =librime-lua=, =-octagram=, =-predict=, =-charcode=, =-proto= | Register more component types (=lua_filter=, an n-gram grammar, next-word prediction)  |
+| Data           | =rime-prelude=, =rime-essay=, =rime-*=                      | =default.yaml=, punctuation, key bindings, word frequencies, the schemas                 |
+| Package manager| =plum=                                                      | =rime-install=, a bash script that fetches =rime-*= repos into the user dir              |
+
+The front end has no input method logic of its own. Arch installs the
+five plugins above into =/usr/lib/rime-plugins/= as part of the
+=librime= package.
+
+* The keypress loop
+All of this is in =src/rime/engine.cc=.
+
+1. =ProcessKey= gives the key to each processor in =engine/processors=,
+   in order. =kAccepted= stops the loop and consumes the key.
+   =kRejected= stops it and hands the key to the application. =kNoop=
+   passes it to the next processor.
+2. When a processor changes the input string (=speller= appending a
+   letter, for example), the context fires its update notifier. The
+   engine listens and calls =Compose()=.
+3. =CalculateSegmentation= asks each segmentor in turn to claim a span
+   of the input and tag it (=abc=, =punct=, =reverse_lookup=, ...).
+4. =TranslateSegments= asks every translator for a =Translation= for
+   each new segment. These are merged into one =Menu=, and the filters
+   are attached to it.
+5. =OnCommit= formats the commit text (full-width conversion, for
+   example) and passes it to the front end.
+
+A segment's status goes =kVoid=, =kGuess=, =kSelected=, =kConfirmed=.
+Only segments still at =kVoid= get translated.
+
+=Compose()= throws the old segmentation away and rebuilds it on every
+edit. The candidates depend only on the current input string and the
+user dictionary, so nothing goes stale when you backspace. Only the text
+before the caret is segmented, plus one segment past it.
+
+A =Translation= is a lazy stream, and each filter wraps the stream
+before it. The menu pulls only the candidates it needs for the current
+page. That is why a 100k-row table like =viet_telex= costs little per
+keystroke.
+
+* What deploy builds
+Deploying compiles each dictionary (=src/rime/dict/dict_compiler.cc=)
+into these files in =build/=:
+
+| File           | Contents                                                                                   | Rebuilt when                              |
+|----------------+--------------------------------------------------------------------------------------------+-------------------------------------------|
+| =.table.bin=   | The syllabary (every distinct code token) and an index from syllable IDs to entries        | The =.dict.yaml= checksum changes         |
+| =.prism.bin=   | A Darts double-array trie from every accepted /spelling/ to syllable IDs                    | The dict *or the schema* checksum changes |
+| =.reverse.bin= | Text to code, used by reverse lookup and the phrase encoder                                | Same as the table                         |
+| =*.userdb/=    | LevelDB, written at runtime, not by deploy                                                 | Not rebuilt; updated on each commit       |
+
+The table stores entry text in a =marisa= trie. Both =.bin= files are
+memory-mapped, so loading a schema doesn't parse anything.
+
+** Spelling algebra runs at deploy time
+=BuildPrism= reads =speller/algebra= from the schema and applies it to
+the syllabary, not to the dictionary rows. Every spelling the rules
+produce becomes a key in the prism. At runtime the speller only does
+trie lookups.
+
+Two things follow from this:
+- The tone-key rules in =pinyin_tones= cost nothing per keystroke.
+- Editing only the schema rebuilds the prism and leaves the table alone.
+  That is why the prism checksum includes the schema file.
+
+** How the user dictionary learns
+Each phrase in a =.userdb= stores =commits=, =dee= and =tick=. =tick=
+counts commits, and =dee= is a usage score that decays with it
+(=src/rime/algo/dynamics.h=):
+
+#+begin_example
+  dee_now = dee_then * exp((tick_then - tick_now) / 200)
+#+end_example
+
+So a phrase you stop picking loses weight over a few hundred commits.
+
+* The two main translators
+** script_translator
+Used by pinyin, jyutping, double pinyin, Wu and Middle Chinese schemas.
+
+1. The =Syllabifier= turns the input into a =SyllableGraph=, a graph of
+   every way to split the input into spellings the prism knows.
+2. The table and the user dictionary are looked up along every path.
+3. =Poet= builds the best-weighted sentence across the whole input.
+   With =librime-octagram= set up, a =Grammar= adds an n-gram score for
+   each word given the one before it.
+
+This is how =nihaoma= becomes one sentence candidate.
+
+** table_translator
+Used by Cangjie, Wubi, Array, Stroke, IPA, and =viet_telex= here. It
+treats the input as one code. Each whole code is one "syllable" in the
+syllabary, so algebra rules there apply to whole codes. On top of exact
+lookup it can do:
+- prefix completion (=enable_completion=)
+- phrase codes built from character codes (=encoder=)
+- sentence building (=enable_sentence=)
+- commit on a unique match (=speller/auto_select=)
+
+* The config compiler
+librime never uses a YAML file as written. =src/rime/config/= compiles
+it first, resolving four directives:
+
+| Directive   | Example                         | Effect                              |
+|-------------+---------------------------------+-------------------------------------|
+| =__include= | =__include: luna_pinyin.schema:/= | Copy a node from this or another file |
+| =__patch=   | =__patch: { key/alpha: value }=  | Overwrite paths in the current node |
+| =__append=  | (on a list)                     | Add items to the end of a list      |
+| =__merge=   | (on a map)                      | Merge keys into a map               |
+
+Config plugins add the rest. =auto_patch_config_plugin.cc= applies
+=<id>.custom.yaml= as a patch, which is how =terra_pinyin.custom.yaml=
+works here. Another plugin writes the compiled result into =build/=.
+
+=luna_pinyin_simp.schema.yaml= shows the pattern. It is
+=__include: luna_pinyin.schema:/= plus a patch, and it inherits the
+whole pipeline. =rime-prelude='s =default.yaml= pulls its punctuation
+and key bindings from =punctuation.yaml= and =key_bindings.yaml= the
+same way.
+
+** The deploy task list
+=src/rime/lever/levers_module.cc= registers the tasks a deploy runs:
+=detect_modifications=, =installation_update=, =workspace_update=
+(compile each schema and its dictionary), =schema_update=,
+=config_file_update=, =prebuild_all_schemas=, =user_dict_upgrade=,
+=user_dict_sync=, =backup_config_files=, =cleanup_trash= and
+=clean_old_log_files=.
+
+* Built-in components
+Processors, segmentors, translators and filters are all looked up by
+name in one registry. =gears_module.cc= registers these:
+
+| Kind        | Names                                                                                                                                                                                                              |
+|-------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| processors  | =ascii_composer=, =chord_composer=, =express_editor=, =fluid_editor=, =fluency_editor=, =key_binder=, =navigator=, =punctuator=, =recognizer=, =selector=, =speller=, =shape_processor=, =streaming_chord_processor= |
+| segmentors  | =abc_segmentor=, =affix_segmentor=, =ascii_segmentor=, =matcher=, =punct_segmentor=, =fallback_segmentor=                                                                                                         |
+| translators | =echo_translator=, =punct_translator=, =table_translator=, =script_translator=, =r10n_translator=, =reverse_lookup_translator=, =schema_list_translator=, =switch_translator=, =history_translator=                 |
+| filters     | =simplifier=, =uniquifier=, =charset_filter=, =cjk_minifier=, =reverse_lookup_filter=, =single_char_filter=                                                                                                        |
+
+=librime-lua= adds =lua_processor=, =lua_segmentor=, =lua_translator=
+and =lua_filter= (=src/modules.cc=). A name like =table_translator@custom_phrase=
+creates a second instance that reads its settings from the
+=custom_phrase:= key of the schema.
+
+* Schemas in the rime org
+Each =rime-*= repo is one package. The translator column is the main
+one in the schema's =engine= block. A blank means the schema includes
+another schema and inherits it.
+
+| Kind                  | Schemas                                                                                                 | Translator | Notes                                                    |
+|-----------------------+---------------------------------------------------------------------------------------------------------+------------+----------------------------------------------------------|
+| Mandarin, phonetic    | =luna_pinyin= (+ =_simp=, =_tw=, =_fluency=, =luna_quanpin=), =terra_pinyin=, =terra_pinyin_12345=, =pinyin_simp= | script / table | =terra_pinyin= is toned. =pinyin_tones= reuses its dict. |
+| Zhuyin                | =bopomofo=, =bopomofo_tw=, =bopomofo_express=, =detenele=                                               | table / script | Built on the =terra_pinyin= dict                        |
+| Double pinyin         | =double_pinyin= (Ziranma), =_abc=, =_flypy=, =_mspy=, =_pyjj=, =_st=                                     | script     | All six share the =luna_pinyin= dict                     |
+| Chord typing          | =combo_pinyin= (4 variants), =stenotype=                                                                 | script     | Use =chord_composer=                                     |
+| Shape-based           | =cangjie5=, =quick5=, =scj6=, =wubi86=, =wubi_pinyin=, =wubi_trad=, =array30=, =stroke=                   | table      | Most depend on a pinyin schema for reverse lookup       |
+| Cantonese             | =jyut6ping3= (rime-cantonese), =jyutping=, =yale=, =hkcantonese=                                        | script     |                                                          |
+| Wu, Middle Chinese    | =wugniu=, =wugniu_lopha=, =soutzoe=, =zyenpheng=, =sampheng=                                            | script     |                                                          |
+| Not Chinese           | =ipa_xsampa=, =ipa_yunlong=, =rime-emoji=                                                               | table / filter | =rime-emoji= is an OpenCC filter added to other schemas |
+
+The six double pinyin schemas use one dictionary and differ only in
+their speller algebra. That is the clearest sign that the engine knows
+nothing about any one language.
+
+=schema/dependencies= only tells the deployer to build another schema's
+dictionary as well, usually for a reverse lookup translator. It doesn't
+merge anything into the schema.
+
+=plum= groups the packages into =:preset=, =:extra= and =:all=
+(=plum/*-packages.conf=). Arch's =rime-*= packages install the same
+files into =/usr/share/rime-data/=.
+
+* Where to read next
+| Question                                  | File                                                      |
+|-------------------------------------------+-----------------------------------------------------------|
+| How does the loop call components?        | =librime/src/rime/engine.cc=                              |
+| What does a deploy rebuild, and when?     | =librime/src/rime/dict/dict_compiler.cc=                  |
+| How does algebra parse its rules?         | =librime/src/rime/algo/algebra.cc=, =calculus.cc=         |
+| How is pinyin split into syllables?       | =librime/src/rime/algo/syllabifier.cc=                    |
+| How are sentences built?                  | =librime/src/rime/gear/poet.cc=, =script_translator.cc=   |
+| What does the Lua API expose?             | =librime-lua/src/types.cc=, =librime-lua/sample/=         |
+| What does each prelude default do?        | =rime-prelude/default.yaml=, =key_bindings.yaml=          |
