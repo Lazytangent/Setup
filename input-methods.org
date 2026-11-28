@@ -121,6 +121,8 @@ default IM in three of the four groups.
 in a group. Add it with =fcitx5-configtool= to try it.
 
 For Vietnamese in Chữ Nôm, use the Rime =nom_viet= schema (see below).
+For quốc ngữ inside Rime (e.g. without leaving the Rime IM), use
+=viet_telex=, which copies Bamboo's Telex behaviour.
 
 * Hangul (Korean)
 =~/.config/fcitx5/conf/hangul.conf= changes these settings from the
@@ -157,11 +159,12 @@ menu, or reload fcitx5 with =$mod+Shift+r= / =fcitx5-remote -r=.
     schema_list:
       - schema: terra_pinyin   # 地球拼音
       - schema: pinyin_tones   # 拼音聲調, see below
+      - schema: viet_telex     # Tiếng Việt, see below
       # everything else commented out
 #+end_src
 
-*terra_pinyin* (Hanzi) and *pinyin_tones* (toned pinyin romanization)
-are active. Switch between them with the Rime schema menu (=Ctrl+`=
+*terra_pinyin* (Hanzi), *pinyin_tones* (toned pinyin romanization) and
+*viet_telex* (Vietnamese, Bamboo-style) are active. Switch between them with the Rime schema menu (=Ctrl+`=
 or =Ctrl+Shift+`=). Every other schema below stays on disk and comes back by
 uncommenting its line.
 
@@ -237,6 +240,61 @@ Compared with m17n =zh-pinyin-vi=:
   also initials, so =mas= would be ambiguous.
 - It's a Rime schema, so it's reached through the Rime IM (schema menu)
   rather than being its own entry in the fcitx5 group.
+
+** viet_telex (Vietnamese Telex, Bamboo-style)
+A Rime schema that types quốc ngữ with Telex and behaves like Bamboo:
+the Vietnamese text shows inline while typing, and space, punctuation,
+digits and Enter commit it with no candidate picking. Source files are
+in =rime/= (=viet_telex.schema.yaml=, =gen_viet_telex.py=, =lua/=).
+
+| Input                         | Output         | Notes                                  |
+|-------------------------------+----------------+----------------------------------------|
+| =tieengs vieejt=              | tiếng việt     | tone at the end                        |
+| =hofa= / =hoaf=               | hoà            | tone after any vowel (free marking)    |
+| =nguowif= / =nguwowif= / =ngwowif= | người     | =uow= and lone =w= for ư                |
+| =tuongw=                      | tương          | =w= typed last                         |
+| =did= / =ddi=                 | đi             | second =d= typed last                  |
+| =Ddaay=                       | Đây            | capital first letter                   |
+| =hello=, =tests=              | hello, tests   | not a syllable → typed as is           |
+| =Vieejt,=                     | Việt,          | punctuation commits and is typed       |
+
+How it works:
+- *Dictionary*: =gen_viet_telex.py= builds every syllable from onsets ×
+  rhymes × 6 tones with the quốc ngữ spelling rules (c/k/qu, g/gh,
+  ng/ngh, gi, yê; stop finals only take sắc/nặng). It writes all the
+  Telex spellings listed above for each one, plus a capitalized twin:
+  ~101k entries, 33k distinct syllables. The rare =oong=/=ooc= rhymes
+  (boong) rank below ô, so =voong= → vông.
+- *Tone placement*: new style (hoà, thuỷ, khuỷu). Run the generator with
+  =--old-style= for hòa, thủy. TODO: check which one Bamboo uses here
+  and match it.
+- *Committing*: no selector or navigator, so digits and arrows go to the
+  app. =lua/viet_space.lua= (=librime-lua=, part of Arch's =librime=)
+  commits on space and passes the space through. All of Rime's editor
+  actions swallow space, so this needs Lua.
+- *Inline text*: =lua/viet_preedit.lua= sets each candidate's preedit to
+  its text, so the inline preedit shows tiếng instead of =tieengs=.
+- Forces half-width, like pinyin_tones.
+
+Limitations compared with Bamboo:
+- While a syllable is incomplete and not a valid syllable yet
+  (=tiee=), the raw keys show inline instead of =tiê=.
+- No ALL-CAPS (=VIEEJT=), no late doubled vowels (=tienge=), and no
+  macros or spell-check settings.
+- It's inside Rime, so you reach it through the Rime schema menu, not
+  as its own fcitx5 IM.
+
+Regenerate and redeploy:
+#+begin_src bash
+  cd ~/.local/src/repos/Setup/rime
+  python3 gen_viet_telex.py > viet_telex.dict.yaml
+  mkdir -p ~/.local/share/fcitx5/rime/lua
+  cp viet_telex.schema.yaml viet_telex.dict.yaml ~/.local/share/fcitx5/rime/
+  cp lua/*.lua ~/.local/share/fcitx5/rime/lua/
+  rime_deployer --build ~/.local/share/fcitx5/rime /usr/share/rime-data \
+    ~/.local/share/fcitx5/rime/build
+  fcitx5-remote -r
+#+end_src
 
 ** Other schemas kept on disk
 | Schema                     | Purpose                                                         | Dictionary                |
@@ -333,6 +391,9 @@ vertical candidate list, usage expansion on focus (=Ctrl+Alt+H=).
 - [ ] Use Rime =pinyin_tones= for a while; if it holds up, drop the
   m17n source build (and =pinyin_telex= / =lumen_pinyin=).
 - [ ] =pinyin_tones=: consider a dedicated neutral-tone key.
+- [ ] =viet_telex=: confirm Bamboo's tone style (hoà vs hòa) and match it.
+- [ ] =viet_telex=: show =tiê= inline for incomplete syllables (Lua
+  translator fallback).
 - [ ] Try =fcitx5-lotus= against Bamboo, or uninstall it.
 - [ ] Should =nom_viet= go back into =schema_list=?
 - [ ] Move the Rime user dir and fcitx5 config into the dotfiles repo (see [[file:dotfiles.org][dotfiles.org]]).
