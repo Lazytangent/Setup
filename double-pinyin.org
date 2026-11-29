@@ -1,0 +1,499 @@
+#+title: Double Pinyin (双拼) in Rime
+#+date: 2026-11-28
+
+This covers the double-pinyin schemas that are on disk but commented
+out in =~/.local/share/fcitx5/rime/default.custom.yaml=. It explains
+how double pinyin works, how Rime maps two keys to a pinyin syllable,
+and the layout of each scheme. For the Rime pipeline, the file layout and the general
+algebra syntax, see [[file:rime.org][rime.org]]. For how deploy compiles the algebra into
+a prism, see [[file:librime-internals.org][librime-internals.org]]. For the enabled schemas, the
+candidate menu and the switcher, see the Rime section of
+[[file:input-methods.org][input-methods.org]].
+
+Every layout table and example below comes from the schema files. The
+tables were derived by running each file's =speller/algebra= over its
+dictionary's syllables. The examples were then typed into librime
+itself, using a throwaway user directory in =/tmp= (the real one was
+not touched or redeployed).
+
+* What double pinyin is
+A pinyin syllable has an initial (声母 shēngmǔ, the consonant at the
+start) and a final (韵母 yùnmǔ, the rest). Full pinyin (全拼 quánpīn)
+types every letter, so 庄 =zhuang= takes six keys. Double pinyin (双拼
+shuāngpīn) types every syllable in exactly two keys: one for the
+initial and one for the final. 庄 becomes =vd= in Microsoft's scheme.
+
+Two things need extra keys:
+- *zh, ch, sh* are two letters but one initial. Each scheme puts them
+  on a single key, usually a vowel key that never starts a syllable on
+  its own. Five of the six schemes here use =v= = zh, =i= = ch, =u= =
+  sh. 智能ABC uses =a=, =e=, =v=.
+- *Finals* outnumber the letter keys, so many keys carry two finals
+  that never follow the same initial. =w= is both =ia= and =ua= in MSPY: =jia= is
+  =jw= and =gua= is =gw=, and no syllable could be either.
+
+Syllables with no initial (零声母 líng shēngmǔ, such as 爱 =ai=, 安
+=an=, 而 =er=) break the "initial key, then final key" pattern. Each
+scheme picks a rule for them: a fixed dummy initial (=o=), or the
+syllable's own first vowel as the initial. The per-scheme sections say
+which.
+
+People use it because it's faster once learned. Each syllable is two
+keys, so the rhythm is even. Syllable boundaries are also never
+ambiguous: =xian= in full pinyin can be 先 or 西安, but in double
+pinyin those are =xm= and =xioj= (MSPY). The cost is learning a layout,
+and the schemes don't agree with each other.
+
+* How Rime implements it
+None of these schemas has its own dictionary of Hanzi. Each one reuses
+a full-pinyin dictionary and rewrites that dictionary's syllables into
+two-key codes:
+
+| Schema                     | Dictionary              | Syllable form   |
+|----------------------------+-------------------------+-----------------|
+| =double_pinyin_mspy=       | =luna_pinyin= (system)  | =zhuang=        |
+| =double_pinyin=            | =luna_pinyin= (system)  | =zhuang=        |
+| =double_pinyin_abc=        | =luna_pinyin= (system)  | =zhuang=        |
+| =double_pinyin_flypy=      | =luna_pinyin= (system)  | =zhuang=        |
+| =terra_double_pinyin_mspy= | =terra_pinyin.extended= (user dir) | =zhuang1= (tone digit) |
+| =pinyin_dpfly=             | =yinjie= (user dir)     | =zhuang=, =Zhuang= |
+
+Two parts of the schema do the work:
+- =speller/algebra= runs at deploy time. Its rules rewrite each
+  syllable into the keys you type, and the result is stored in the
+  schema's own prism (=translator/prism=). The prism is named after the
+  schema so it doesn't overwrite =luna_pinyin.prism.bin=.
+- =translator/preedit_format= runs at display time. It turns the typed
+  codes back into readable pinyin in the inline preedit, so =udpn=
+  shows as =shuang pin=. It changes only what you see, not what
+  matches.
+
+The rule types are listed in [[file:rime.org][rime.org]] under "Spelling algebra". In
+short: =xform= replaces a spelling, =derive= adds a rewritten copy and
+keeps the original, =erase= drops a spelling, =abbrev= adds a copy that
+only counts as an abbreviation, and =xlit= swaps single characters.
+
+** Worked example: 双拼 in MSPY
+The rules run top to bottom over every syllable. A rule that doesn't
+match leaves the syllable alone. Here is =shuang= through
+=double_pinyin_mspy.schema.yaml=, showing only the rules that match:
+
+| Step | Rule                           | Result   |
+|------+--------------------------------+----------|
+| start |                               | =shuang= |
+| 1    | =xform/^sh/U/=                 | =Uuang=  |
+| 2    | =xform/[iu]ang$/D/=            | =UD=     |
+| 3    | =xlit/QWRTYUIOPSDFGHMJCKLZXVBN/qwrtyuiopsdfghmjcklzxvbn/= | =ud= |
+
+The keys are written in capitals until the last step for a reason. The
+later rules match lowercase pinyin, so a capital =U= can't be mistaken
+for the =u= in a final. The =xlit= lowers everything at the end.
+=pinyin_dpfly= skips this, and it breaks (see its section).
+
+=pin= goes the same way: =xform/in$/N/= gives =pN=, then =pn=. So 双拼
+is =udpn=.
+
+Zero-initial syllables use =derive= to give two spellings. For =ai=:
+
+| Step | Rule                             | Spellings      |
+|------+----------------------------------+----------------|
+| start |                                 | =ai=           |
+| 1    | =derive/^([aoe].*)$/o$1/=        | =ai=, =oai=    |
+| 2    | =xform/^([ae])(.*)$/$1$1$2/=     | =aai=, =oai=   |
+| 3    | =xform/(.)ai$/$1L/=              | =aL=, =oL=     |
+| 4    | =xlit/...=                       | =al=, =ol=     |
+
+Both =al= and =ol= type 爱.
+
+The preedit goes the other way. librime inserts a space at each
+syllable boundary, so =udpn= reaches =preedit_format= as =ud pn=:
+
+| Rule                              | Preedit       |
+|-----------------------------------+---------------|
+| (input)                           | =ud pn=       |
+| =xform/([bpmnljqxy])n/$1in/=      | =ud pin=      |
+| =xform/(\w)d/$1uang/=             | =uuang pin=   |
+| =u= at a syllable start → =sh=   | =shuang pin=  |
+
+Rule order matters here too. The =d= → =uang= rule comes after the
+=g= → =eng= rule, so the =g= it creates isn't expanded again. The
+initial keys (=v=, =i=, =u=) are restored last, and only at the start
+of a syllable.
+
+* MSPY: double_pinyin_mspy (微软双拼)
+- *Source*: system, =/usr/share/rime-data/double_pinyin_mspy.schema.yaml=
+  (package =rime-double-pinyin=). Its =name:= is =MSPY雙拼=.
+- *Dictionary*: =luna_pinyin=. Reverse lookup by strokes with =`=
+  (=stroke=).
+- *Initials*: =v= zh, =i= ch, =u= sh.
+
+| Key   | Finals              | Key | Finals          |
+|-------+---------------------+-----+-----------------|
+| =a=   | a                   | =n= | in              |
+| =b=   | ou                  | =o= | o, uo           |
+| =c=   | iao                 | =p= | un              |
+| =d=   | iang, uang          | =q= | iu              |
+| =e=   | e                   | =r= | uan, er         |
+| =f=   | en                  | =s= | ong, iong       |
+| =g=   | eng                 | =t= | üe (ue)         |
+| =h=   | ang                 | =u= | u               |
+| =i=   | i                   | =v= | ui, üe (ue)     |
+| =j=   | an                  | =w= | ia, ua          |
+| =k=   | ao                  | =x= | ie              |
+| =l=   | ai                  | =y= | ü, uai          |
+| =m=   | ian                 | =z= | ei              |
+| =;=   | ing                 |     |                 |
+
+*Zero initial*: =o= plus the final key always works (=oa= a, =ol= 爱,
+=oj= an, =or= 而, =oo= 哦, =ob= 欧). Syllables starting with =a= or
+=e= can also use that vowel as the first key (=aa=, =al=, =ee=,
+=er=).
+
+*Examples* (checked in librime):
+
+| Keys   | Preedit      | First candidates |
+|--------+--------------+------------------|
+| =udpn= | shuang pin   | 雙拼             |
+| =vsgo= | zhong guo    | 中國             |
+| =nihk= | ni hao       | 你好             |
+| =b;=   | bing         | 並 併 病 冰      |
+| =ly=   | lü           | 率 綠 呂         |
+| =lt=, =lv= | lüe      | 略 掠            |
+| =jy=, =ju= | ju       | 據 局 距         |
+
+*Quirks*:
+- =;= is a letter key here (=ing=). The =speller/initials= line leaves
+  =;= out, so it can't start a syllable.
+- üe has two keys, =t= and =v= (=derive/T$/V/=). ü itself is =y=, and
+  =ju=, =qu=, =xu=, =yu= also accept =y= (=jy=).
+- =ou= typed as the two letters also gives 欧, but the preedit shows
+  =sh=: the =preedit_format= rules read the =u= as the sh key.
+
+* 自然码: double_pinyin (自然码双拼)
+- *Source*: system, =/usr/share/rime-data/double_pinyin.schema.yaml=.
+  Its =name:= is =自然碼雙拼=.
+- *Dictionary*: =luna_pinyin=. Stroke reverse lookup with =`=.
+- *Initials*: =v= zh, =i= ch, =u= sh.
+
+The finals match MSPY except for these keys:
+
+| Key | 自然码         | MSPY          |
+|-----+----------------+---------------|
+| =y= | ing, uai       | ü, uai        |
+| =v= | ü, ui          | ui, üe        |
+| =r= | uan            | uan, er       |
+| =;= | (not used)     | ing           |
+
+Everything else (=b= ou, =c= iao, =d= iang/uang, =l= ai, =z= ei, and
+so on) is the same as the MSPY table.
+
+*Zero initial*: different from MSPY. Rime's rules give:
+- one-letter finals are doubled: =aa= 啊, =oo= o, =ee= e
+- two-letter finals are typed as they are: =ai=, =an=, =ao=, =ei=,
+  =en=, =ou=, =er=
+- =ang= and =eng= are the vowel plus the final key: =ah= 昂, =eg= 鞥
+- the two-letter finals also accept the vowel plus the final key:
+  =al= ai, =aj= an, =ak= ao, =ef= en, =ez= ei, =ob= ou
+
+*Examples*:
+
+| Keys   | Preedit    | First candidates |
+|--------+------------+------------------|
+| =udpn= | shuang pin | 雙拼             |
+| =nihk= | ni hao     | 你好             |
+| =by=   | bing       | 並 併 病         |
+| =ly=   | ling       | 另 令 領         |
+| =lv=   | lü         | 率 綠 呂         |
+| =lt=   | lüe        | 略 掠            |
+| =ai=, =al= | ai     | 愛 唉            |
+| =ah=   | ang        | 昂 盎            |
+
+*Quirks*: =ly= is =ling= here, not =lü= as in MSPY, which is the
+easiest way to mix the two up. The preedit for a doubled vowel stays
+=aa= or =oo= (the rule that collapses it needs a third character).
+
+* 智能ABC: double_pinyin_abc (智能ABC双拼)
+- *Source*: system, =/usr/share/rime-data/double_pinyin_abc.schema.yaml=.
+  Its =name:= is =智能ABC雙拼=.
+- *Dictionary*: =luna_pinyin=. Stroke reverse lookup with =`=.
+- *Initials*: =a= zh, =e= ch, =v= sh. This is the only scheme here
+  that doesn't use =v i u=.
+
+| Key | Finals          | Key | Finals          |
+|-----+-----------------+-----+-----------------|
+| =a= | a               | =n= | un              |
+| =b= | ou              | =o= | o, uo           |
+| =c= | in, uai         | =p= | uan             |
+| =d= | ia, ua          | =q= | ei              |
+| =e= | e               | =r= | iu, er          |
+| =f= | en              | =s= | ong, iong       |
+| =g= | eng             | =t= | iang, uang      |
+| =h= | ang             | =u= | u               |
+| =i= | i               | =v= | ü               |
+| =j= | an              | =w= | ian             |
+| =k= | ao              | =x= | ie              |
+| =l= | ai              | =y= | ing             |
+| =m= | ui, üe (ue)     | =z= | iao             |
+
+*Zero initial*: always =o= plus the final key, written as an =xform=,
+so there is no second spelling: =oa= 啊, =ol= 爱, =oj= an, =oq= ei,
+=or= 而, =oo= o, =ob= ou.
+
+*Examples*:
+
+| Keys   | Preedit    | First candidates |
+|--------+------------+------------------|
+| =vtpc= | shuang pin | 雙拼             |
+| =asgo= | zhong guo  | 中國             |
+| =nihk= | ni hao     | 你好             |
+| =ny=   | ning       | 寧 凝            |
+| =lm=   | lüe        | 略 掠            |
+| =lv=   | lü         | 率 綠 呂         |
+| =ol=   | ai         | 愛 唉            |
+| =al=   | zhai       | 摘 宅            |
+
+*Quirks*: because =a= and =e= are initials (zh, ch), =al= is 摘 =zhai=
+and =ea= is 差 =cha=, not zero-initial syllables. The fixed =o= is
+what keeps that unambiguous.
+
+* 小鹤: double_pinyin_flypy (小鹤双拼)
+- *Source*: system, =/usr/share/rime-data/double_pinyin_flypy.schema.yaml=.
+  Its =name:= is =小鶴雙拼=.
+- *Dictionary*: =luna_pinyin=. Stroke reverse lookup with =`=.
+- *Initials*: =v= zh, =i= ch, =u= sh.
+
+| Key | Finals          | Key | Finals          |
+|-----+-----------------+-----+-----------------|
+| =a= | a               | =n= | iao             |
+| =b= | in              | =o= | o, uo           |
+| =c= | ao              | =p= | ie              |
+| =d= | ai              | =q= | iu              |
+| =e= | e               | =r= | uan             |
+| =f= | en              | =s= | ong, iong       |
+| =g= | eng             | =t= | üe (ue)         |
+| =h= | ang             | =u= | u               |
+| =i= | i               | =v= | ü, ui           |
+| =j= | an              | =w= | ei              |
+| =k= | ing, uai        | =x= | ia, ua          |
+| =l= | iang, uang      | =y= | un              |
+| =m= | ian             | =z= | ou              |
+
+*Zero initial*: the same algebra as 自然码 (doubled single vowels, two
+letters as typed, =ah= / =eg= for ang / eng), with flypy's final keys:
+=ad= ai, =ac= ao, =ew= ei, =oz= ou as the alternates.
+
+*Examples*:
+
+| Keys   | Preedit    | First candidates |
+|--------+------------+------------------|
+| =ulpb= | shuang pin | 雙拼             |
+| =vsgo= | zhong guo  | 中國             |
+| =nihc= | ni hao     | 你好             |
+| =ui=   | shi        | 是 時 事         |
+| =ai=, =ad= | ai     | 愛 唉            |
+| =lv=   | lü         | 率 綠 呂         |
+| =lt=   | lüe        | 略 掠            |
+
+*Quirks*: as in 自然码, =v= is zh as an initial and ü or ui as a
+final. Several finals sit on keys unrelated to their letters (=d= ai,
+=w= ei, =z= ou, =b= in), so the layout has to be learned rather than
+guessed.
+
+* 地球双拼: terra_double_pinyin_mspy (user dir)
+- *Source*: =~/.local/share/fcitx5/rime/terra_double_pinyin_mspy.schema.yaml=.
+  Authors: 佛振 and ziyunch. Its =name:= is =地球双拼=.
+- *Based on*: =double_pinyin_mspy=. The layout is identical (the MSPY
+  table above applies).
+- *Dictionary*: =terra_pinyin.extended=, the same one terra_pinyin
+  uses through =terra_pinyin.custom.yaml=. It imports the system
+  =terra_pinyin= and =dict/terra_pinyin.custom.dict.yaml=.
+
+What's different from the system MSPY file:
+- *Tones.* terra_pinyin syllables end in a tone digit (=zhong1=), so
+  every rule matches =([0-5])$= and carries the digit along. At the
+  end, =derive= adds a toneless spelling, and ~xlit 1234 =/<\~ turns
+  the digits into tone keys. =derive/^(.*)<$/$1,/= lets =,= stand in
+  for =<= so tone 3 needs no Shift.
+
+  | Tone | Key            |
+  |------+----------------|
+  | 1    | ~=~            |
+  | 2    | =/=            |
+  | 3    | =<= or =,=     |
+  | 4    | ~\~            |
+  | 5 (neutral) | none: type the syllable without a tone |
+
+  The preedit shows tone marks: ~ud=pn=~ displays =shuāng pīn=.
+- *Abbreviations.* =abbrev/^(.).+$/$1/= is switched on (it's commented
+  out in the system file), so initials alone match phrases: =jy= gives
+  建议 经验 具有.
+- *Lost =jy= for =ju=.* The rule =derive/^([jqxy])u$/$1v/= was copied
+  without the tone digit, so it never matches =ju1=. In this schema =ju=
+  is only =ju=, and =jy= is the abbreviation above.
+- *Extras copied from terra_pinyin's patch*: an =emoji_suggestion=
+  filter (on by default), a =custom_phrase= table translator, the
+  =symbols= punctuation preset, the punct and number recognizer
+  patterns, and =simplification= with =reset: 1= (starts simplified).
+- *Paging*: =key_binder= keeps =-= and ~=~ as input while the menu is
+  open, so page with =]= and =[= (=[= only once you've left page 1),
+  or Page Up / Page Down.
+
+*Examples*:
+
+| Keys       | Preedit    | First candidates |
+|------------+------------+------------------|
+| =udpn=     | shuang pin | 双拼             |
+| ~ud=pn=~   | shuāng pīn | 双拼 双 霜       |
+| =ni<hk<=, =ni,hk,= | nǐ hǎo | 你好      |
+| ~ol\~      | ài         | 爱 唉            |
+| =al/=      | ái         | 癌 挨            |
+| ~b;=~      | bīng       | 冰 兵            |
+| =ly<=      | lǚ         | 吕 铝 旅         |
+| =jy=       | j y        | 建议 经验 具有   |
+
+*Quirk*: the =key_binder= comments call =-= "tone 1", and =-= is in the
+alphabet, but no rule produces a spelling with =-=. Typing =ud-pn-=
+leaves =shuang-pn-= in the preedit. Use ~=~ for tone 1.
+
+* 音節 - 小鶴雙拼: pinyin_dpfly (user dir)
+- *Source*: =~/.local/share/fcitx5/rime/pinyin_dpfly.schema.yaml=.
+  Authors include 佛振, 饞貓渣, just4u1314 and 吳善. Description:
+  =用雙拼輸入帶聲調的拼音= (type toned pinyin with double pinyin).
+- *Based on*: =double_pinyin_flypy=. Same final keys on paper.
+- *Dictionary*: =yinjie= (=~/.local/share/fcitx5/rime/yinjie.dict.yaml=,
+  "Pinyin Syllables - 拼音音節", version 2014.09.11). It holds pinyin
+  syllables, not Hanzi. Each syllable has five rows, tones 1 to 4 and
+  toneless, weighted 5 down to 1, plus a capitalized set (=Ā=, =Shā=).
+
+So this schema outputs romanization, like pinyin_tones does, but you
+pick the tone from the menu instead of typing it: =ul= lists =shuāng
+shuáng shuǎng shuàng shuang=. =enable_user_dict: false= keeps the
+order fixed.
+
+What's different from the system flypy file:
+- The algebra writes lowercase keys directly, and the final =xlit= is
+  commented out. This keeps capitals apart: =^Sh= → =U= and =^sh= →
+  =u= are separate rules, and =Ul= gives =Shuāng=.
+- The alphabet adds capitals =A= to =Z=, except =X=, so =Xi= and the
+  other capital x- syllables can't be typed.
+- No =stroke= dependency and no =reverse_lookup:= section, though
+  =reverse_lookup_translator= is still in the engine list. =punctuator=
+  and =key_binder= use the plain =default= presets, so =-= and ~=~ page.
+- Extra =comment_format= rules convert tone digits (=a1= → =ā=). The
+  =yinjie= codes have no digits, so these look like leftovers.
+
+*The lowercase rules break some sh and ch syllables.* With no capital
+marker, a later rule can match the key an earlier rule wrote. =sha=
+becomes =ua= after =xform/^sh/u/=, then =xform/[iu]a$/x/= turns that
+into =x=. These come out as one key, and their flypy two-key code
+gives nothing:
+
+| Syllable    | flypy code | pinyin_dpfly code |
+|-------------+------------+-------------------|
+| sha, cha    | =ua=, =ia= | =x=               |
+| shi         | =ui=       | =v=               |
+| che         | =ie=       | =p=               |
+| chan        | =ij=       | =m=               |
+| chao        | =ic=       | =n=               |
+| chang, shang | =ih=, =uh= | =l=              |
+| chong       | =is=       | =s=               |
+| shai        | =ud=       | =k=               |
+
+Checked in librime: =x= lists =chā shā shá chá chǎ=, =v= lists =shī
+shí shǐ shì shi=, and =ua=, =ui=, =ie= list nothing. The capitalized
+forms are fine (=Ua= gives =Shā=). Fixing it needs markers that later
+rules can't match, which the system file gets from capitals and this
+file gave up to keep capitals as output.
+
+The preedit also doesn't restore capital initials: =Ul= shows =Uuang=
+and =Vs= shows =Vong=, though the candidates are right.
+
+* Comparison
+| Schema                     | Name     | Source   | Dictionary              | zh ch sh  | Zero initial                          | Special keys            | Tones                 | Output         |
+|----------------------------+----------+----------+-------------------------+-----------+---------------------------------------+-------------------------+-----------------------+----------------|
+| =double_pinyin_mspy=       | 微软双拼 | system   | =luna_pinyin=           | =v i u=   | =o= + final; a/e also own vowel       | =;= ing                 | no                    | Hanzi          |
+| =double_pinyin=            | 自然码   | system   | =luna_pinyin=           | =v i u=   | doubled vowel, two letters as typed, =ah= =eg= | none           | no                    | Hanzi          |
+| =double_pinyin_abc=        | 智能ABC  | system   | =luna_pinyin=           | =a e v=   | =o= + final only                      | none                    | no                    | Hanzi          |
+| =double_pinyin_flypy=      | 小鹤     | system   | =luna_pinyin=           | =v i u=   | as 自然码                             | none                    | no                    | Hanzi          |
+| =terra_double_pinyin_mspy= | 地球双拼 | user dir | =terra_pinyin.extended= | =v i u=   | as MSPY                               | =;= ing, tone keys      | optional ~= / < , \~   | Hanzi, emoji   |
+| =pinyin_dpfly=             | 小鹤 (音節) | user dir | =yinjie=             | =v i u=   | as 自然码                             | capitals for =Shā= etc. | picked from the menu  | toned pinyin   |
+
+All six use =script_translator=, so whole phrases and sentences work
+(=udpn=, =nihk=). The exception in practice is =pinyin_dpfly=: =yinjie=
+holds only single syllables.
+
+* Enabling one
+1. In =~/.local/share/fcitx5/rime/default.custom.yaml=, uncomment the
+   line under =schema_list:=, for example =- schema: double_pinyin_flypy=.
+2. Deploy: "Deploy" in the Rime tray menu, =fcitx5-remote -r=, or the
+   =rime_deployer --build= command in [[file:input-methods.org][input-methods.org]]. Deploy builds
+   =build/double_pinyin_flypy.prism.bin=. The current =build/= has a
+   prism only for =double_pinyin= and =pinyin_dpfly=, left from earlier
+   deploys.
+3. Switch with the schema menu: =Ctrl+`=, =Ctrl+Shift+`= or =F4= (the
+   =switcher/hotkeys= in =default.yaml=).
+
+What carries over from =default.custom.yaml= without any patch: the
+15-candidate page and the =1= … =0=, =^1= … =^5= labels. The schemas
+don't set =menu/page_size=, so they use the default. A test deploy of
+=double_pinyin_flypy= and =terra_double_pinyin_mspy= showed
+=page_size=15= and all 15 labels.
+
+What doesn't carry over: =lua/select_extra.lua= and the Return
+bindings. Only =terra_pinyin.custom.yaml= and =pinyin_tones.schema.yaml=
+wire them in. Without them, in a double-pinyin schema:
+- =Ctrl+1= and =Ctrl+2= pick candidates 1 and 2, the same as =1= and
+  =2=, not 11 and 12.
+- =Return= commits the typed letters (=ni=), which is
+  =express_editor='s default.
+
+To get the terra_pinyin behavior, add a =*.custom.yaml= next to it.
+This one was tested in the throwaway directory: =Ctrl+1= then picked
+the 11th candidate, =Down Return= picked the 2nd, and =Shift+Return=
+committed =ni=.
+
+#+begin_src yaml
+  # ~/.local/share/fcitx5/rime/double_pinyin_flypy.custom.yaml
+  patch:
+    # Ctrl+1..5 -> candidates 11-15 (lua/select_extra.lua)
+    "engine/processors/@before 0": lua_processor@*select_extra
+    # Return picks the highlighted candidate; Shift+Return types the letters.
+    editor/bindings:
+      Return: confirm
+      Shift+Return: commit_raw_input
+    # Start in simplified characters (switch 2 is simplification).
+    "switches/@2/reset": 1
+#+end_src
+
+The same patch works for the other three system schemas: their
+=switches= lists are in the same order. For =terra_double_pinyin_mspy=
+leave out the =switches= line (it already resets to simplified). The
+system schemas otherwise start in whichever simplification state
+=user.yaml= saved. In the clean test directory that was traditional,
+which is why the system examples above show 雙拼 and 中國.
+
+* Troubleshooting
+- *Schema missing from the menu after uncommenting*: deploy didn't run
+  or failed. =rime_deployer= logs to =/tmp/rime.tools.INFO= and
+  =/tmp/rime.tools.WARNING= (symlinks to the latest run). See the
+  Debugging section of [[file:rime.org][rime.org]] for the rest.
+- *Dependencies of the system schemas*: =luna_pinyin.dict.yaml=
+  (=rime-luna-pinyin=) and =stroke.dict.yaml= (=rime-stroke=), both
+  pulled in by =rime-double-pinyin=. All three are installed. Their
+  compiled tables are in =/usr/share/rime-data/build/=.
+- *Dependencies of =terra_double_pinyin_mspy=*: =terra_pinyin.extended.dict.yaml=
+  and =dict/terra_pinyin.custom.dict.yaml= in the user dir,
+  =terra_pinyin.dict.yaml= (=rime-terra-pinyin=), =opencc/emoji.json=
+  (=rime-emoji=) and =symbols.yaml= (=rime-prelude=). Its
+  =dependencies:= lists only =stroke=, so deploy won't flag the others
+  if they're missing; check the logs.
+- *=pinyin_dpfly= needs =yinjie.dict.yaml=* in the user dir. It's
+  there, and =build/yinjie.table.bin= is already built.
+- *Learned words*: the user dictionary is named after the dictionary
+  up to the first dot. That's why the user dir has
+  =terra_pinyin.userdb= and no =terra_pinyin.extended.userdb=. So
+  =terra_double_pinyin_mspy= should share what terra_pinyin has learned,
+  and the four system schemas share =luna_pinyin.userdb=.
+- *A code gives the wrong syllable*: check the layout tables above
+  first. =ly= is lü in MSPY but ling in 自然码, and =al= is 爱 in MSPY
+  but 摘 in 智能ABC.

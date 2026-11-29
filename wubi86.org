@@ -1,0 +1,621 @@
+#+title: Wubi 86 in Rime
+#+date: 2026-11-28
+
+This explains how the =wubi86= schema (五笔字型 86, wǔbǐ zìxíng) works
+in Rime on this machine. It covers the input method itself, what the
+schema and dictionary files say, what typing looks like, and how to
+change it without touching system files. For how Rime works in general, see
+[[file:rime.org][rime.org]]. For the engine internals (prism, table,
+userdb), see [[file:librime-internals.org][librime-internals.org]]. For
+the fcitx5 and Rime setup on this machine, see the Rime section of
+[[file:input-methods.org][input-methods.org]].
+
+Every code below was checked against =/usr/share/rime-data/wubi86.dict.yaml=.
+The typing results were checked with a small test program run against
+a scratch Rime user dir (see [[*Testing without touching the real setup][Testing without touching the real setup]]).
+
+* What Wubi is
+Wubi encodes a character by its shape, not its sound. You type the
+components (字根, zìgēn) the character is written with, in writing
+order. Someone who can't pronounce a character can still type it, and
+the codes are short: at most 4 keys per character or word.
+
+** Five zones, 25 keys
+The 25 letters =a= to =y= are split into five zones, one per basic stroke
+type. Within a zone, each key has a position number counted from the
+middle of the keyboard outwards. =z= is not part of the code: in this
+schema it starts a pinyin lookup (see [[*Reverse lookup with z][Reverse lookup with z]]).
+
+| Zone | Stroke      | Keys (positions 1 to 5) |
+|------+-------------+-------------------------|
+|    1 | 横 héng, 一 | =g f d s a=             |
+|    2 | 竖 shù, 丨  | =h j k l m=             |
+|    3 | 撇 piě, 丿  | =t r e w q=             |
+|    4 | 捺 nà, 丶   | =y u i o p=             |
+|    5 | 折 zhé, 乙  | =n b v c x=             |
+
+The first key of each zone (=g h t y n=) also stands for the bare
+stroke itself. Those five keys are used to spell strokes in the rules
+below.
+
+** Key layout
+Each key carries a set of components. The first one is the *key name*
+(键名, jiànmíng). The layout comes from the standard Wubi 86 chart; Rime
+files don't contain it. Every component listed here was checked
+against the dictionary: its own code starts with that key.
+
+| Key | Zone-pos | Key name | Other components checked in the dict |
+|-----+----------+----------+--------------------------------------|
+| =g= |       11 | 王       | 五 一 龶                             |
+| =f= |       12 | 土       | 士 二 干 十 寸 雨                    |
+| =d= |       13 | 大       | 犬 三 古 石 厂                       |
+| =s= |       14 | 木       | 丁 西                                |
+| =a= |       15 | 工       | 戈 艹 匚 七                          |
+| =h= |       21 | 目       | 上 止 卜 虍                          |
+| =j= |       22 | 日       | 早 虫 刂                             |
+| =k= |       23 | 口       | 川                                   |
+| =l= |       24 | 田       | 甲 囗 四 车 力                       |
+| =m= |       25 | 山       | 由 贝 冂 几                          |
+| =t= |       31 | 禾       | 竹 彳 攵                             |
+| =r= |       32 | 白       | 手 扌 斤                             |
+| =e= |       33 | 月       | 彡 乃 用 豕                          |
+| =w= |       34 | 人       | 亻 八                                |
+| =q= |       35 | 金       | 钅 勹 鱼 犭 儿 夕                    |
+| =y= |       41 | 言       | 讠 文 方 广                          |
+| =u= |       42 | 立       | 辛 六 门 疒                          |
+| =i= |       43 | 水       | 氵 小                                |
+| =o= |       44 | 火       | 灬 米 业                             |
+| =p= |       45 | 之       | 辶 廴 宀 冖 礻 衤                    |
+| =n= |       51 | 已       | 己 巳 乙 尸 心 忄 羽                 |
+| =b= |       52 | 子       | 耳 了 也 卩 凵                       |
+| =v= |       53 | 女       | 刀 九 臼 彐                          |
+| =c= |       54 | 又       | 巴 马 厶                             |
+| =x= |       55 | 纟       | 弓 匕 幺                             |
+
+* Encoding rules
+A full code has at most 4 letters. Which letters depends on how many
+components the character has.
+
+** Characters that are components
+*Key-name characters* (键名字, jiànmíng zì) are the key letter typed
+four times: 工 =aaaa=, 金 =qqqq=, 言 =yyyy=, 月 =eeee=.
+
+*Component characters* (成字字根, chéngzì zìgēn) are other components
+that are also characters. Their code is the key, then the first,
+second and last stroke, spelled with =g h t y n=:
+
+| Character | Key | Strokes        | Code   |
+|-----------+-----+----------------+--------|
+| 五        | =g= | 横 竖 ... 横   | =gghg= |
+| 士        | =f= | 横 竖 ... 横   | =fghg= |
+| 雨        | =f= | 横 竖 ... 捺   | =fghy= |
+| 四        | =l= | 竖 折 ... 横   | =lhng= |
+| 车        | =l= | 横 折 ... 竖   | =lgnh= |
+| 米        | =o= | 捺 撇 ... 捺   | =oyty= |
+| 三        | =d= | 横 横 横       | =dggg= |
+
+** Characters built from components
+- Four or more components: the first, second, third and last.
+  照 = 日 刀 口 灬 = =jvko=. 键 = 钅 彐 二 廴 = =qvfp=. 输 = 车 人 一 刂 = =lwgj=.
+- Exactly four: all four.
+- Two or three components: all of them, then an identification code
+  (next section) to make the code longer and cut collisions.
+
+** Last-stroke identification code
+A character with fewer than four components gets a 末笔字型识别码
+(mòbǐ zìxíng shíbiémǎ). It combines the character's last stroke with
+its overall shape: left-right (左右), top-bottom (上下) or mixed (杂合).
+The stroke picks the zone, the shape picks the position 1, 2 or 3.
+
+| Last stroke | 左右 (1) | 上下 (2) | 杂合 (3) |
+|-------------+----------+----------+----------|
+| 横 (1)      | =g=      | =f=      | =d=      |
+| 竖 (2)      | =h=      | =j=      | =k=      |
+| 撇 (3)      | =t=      | =r=      | =e=      |
+| 捺 (4)      | =y=      | =u=      | =i=      |
+| 折 (5)      | =n=      | =b=      | =v=      |
+
+| Character | Components | Last stroke, shape | Code   |
+|-----------+------------+--------------------+--------|
+| 汉        | 氵 又      | 捺, 左右           | =icy=  |
+| 沐        | 氵 木      | 捺, 左右           | =isy=  |
+| 杜        | 木 土      | 横, 左右           | =sfg=  |
+| 码        | 石 马      | 横, 左右           | =dcg=  |
+| 字        | 宀 子      | 横, 上下           | =pbf=  |
+| 圣        | 又 土      | 横, 上下           | =cff=  |
+| 吕        | 口 口      | 横, 上下           | =kkf=  |
+| 只        | 口 八      | 捺, 上下           | =kwu=  |
+| 卡        | 上 卜      | 捺, 上下           | =hhu=  |
+| 叉        | 又 丶      | 捺, 杂合           | =cyi=  |
+| 晶        | 日 日 日   | 横, 上下           | =jjjf= |
+
+** Short codes
+Frequent characters also have shorter codes (简码, jiǎnmǎ). The
+dictionary lists them as extra rows next to the full code.
+
+- *Level 1* (一级简码): one letter for each of the 25 most common
+  characters. From the dict:
+
+  | =g= 一 | =f= 地 | =d= 在 | =s= 要 | =a= 工 |
+  | =h= 上 | =j= 是 | =k= 中 | =l= 国 | =m= 同 |
+  | =t= 和 | =r= 的 | =e= 有 | =w= 人 | =q= 我 |
+  | =y= 主 | =u= 产 | =i= 不 | =o= 为 | =p= 这 |
+  | =n= 民 | =b= 了 | =v= 发 | =c= 以 | =x= 经 |
+
+- *Level 2* (二级简码): the first two letters. 汉 =ic=, 字 =pb=,
+  五 =gg=, 中 =kh=, 只 =kw=.
+- *Level 3* (三级简码): the first three letters. 输 =lwg=, 经 =xca=,
+  华 =wxf=.
+
+One character can have all of them. 经 has =x=, =xc=, =xca= and =xcag=.
+
+** Words
+Words (词组, cízǔ) also get 4-letter codes, built from the codes of
+their characters. The rules are in the dictionary header (below). In
+the formulas, =A=, =B=, =C= are the first three characters, =Z= is
+the last, and =a=, =b= are a character's first and second code letter.
+
+| Length       | Formula    | Example        | Code   | Built from                 |
+|--------------+------------+----------------+--------+----------------------------|
+| 2 characters | =AaAbBaBb= | 中国           | =khlg= | 中 =kh=, 国 =lg=           |
+|              |            | 汉字           | =icpb= | 汉 =ic=, 字 =pb=           |
+|              |            | 我们           | =trwu= | 我 =tr=, 们 =wu=           |
+|              |            | 一下           | =gggh= | 一 =gg=, 下 =gh=           |
+| 3 characters | =AaBaCaCb= | 计算机         | =ytsm= | 计 =y=, 算 =t=, 机 =sm=    |
+|              |            | 输入法         | =ltif= | 输 =l=, 入 =t=, 法 =if=    |
+| 4 or more    | =AaBaCaZa= | 五笔字型       | =gtpg= | 五 笔 字 型                |
+|              |            | 中华人民共和国 | =kwwl= | 中 华 人 ... 国            |
+
+Codes collide (重码, chóngmǎ). =khlg= gives 中国, 跨国 and 跑车.
+=nnnn= gives 已, 书局, 忧心忡忡 and 𢎙. The weight column orders them.
+
+* The schema
+** Files on this machine
+| File                                                 | What it is                                               |
+|------------------------------------------------------+----------------------------------------------------------|
+| =/usr/share/rime-data/wubi86.schema.yaml=            | The schema (package =rime-wubi=, version 0.21)           |
+| =/usr/share/rime-data/wubi86.dict.yaml=              | The dictionary, 136,981 lines                            |
+| =/usr/share/rime-data/build/wubi86.{table,prism,reverse}.bin= | Prebuilt by the package                         |
+| =~/.local/share/fcitx5/rime/build/wubi86.schema.yaml= | The compiled schema with patches merged                 |
+| =~/.local/share/fcitx5/rime/build/wubi86.prism.bin=  | Rebuilt here because the merged schema differs           |
+| =~/.local/share/fcitx5/rime/wubi86.userdb/=          | What wubi86 has learned (LevelDB)                        |
+| =~/.local/share/fcitx5/rime/wubi86.custom.yaml=      | Does not exist                                           |
+
+The user =build/= has no =wubi86.table.bin= or =wubi86.reverse.bin=.
+librime uses the package's copies in =/usr/share/rime-data/build/=,
+since the dict source is the same. A deploy log shows it loading
+=/usr/share/rime-data/build/wubi86.table.bin= and only writing a new
+prism.
+
+=wubi86= depends on =pinyin_simp= (=schema/dependencies=), which
+provides the dictionary for the pinyin lookup.
+
+** The current build is stale
+=wubi86= was added to =schema_list= in =default.custom.yaml= after the
+last deploy, and nothing has been deployed since:
+
+- =build/wubi86.schema.yaml= is from 2026-11-26 18:41. Its
+  =__build_info= records =wubi86.custom: 0= (no custom file) and has
+  =menu/page_size: 9= with no =alternative_select_labels=.
+- =build/default.yaml= is from 2026-11-28 14:32 and its =schema_list=
+  is still terra_pinyin, pinyin_tones, viet_telex.
+- =default.custom.yaml= was last changed 2026-11-28 18:49.
+
+So wubi86 isn't in the switcher yet. After the next deploy it will be,
+with 15 candidates per page and the =^1= to =^5= labels from
+=default.custom.yaml=. The Ctrl+1 to Ctrl+5 keys will *not* work in
+wubi86, though. =lua_processor@*select_extra= is added per schema
+(=terra_pinyin.custom.yaml=, =pinyin_tones.schema.yaml=), and nothing
+adds it to wubi86. In a test with stock wubi86, Ctrl+1 committed the
+first candidate (工 for =a=). The fix is in [[*Customising it][Customising it]].
+
+** engine
+#+begin_src yaml
+  engine:
+    processors:
+      - ascii_composer
+      - recognizer
+      - key_binder
+      - speller
+      - punctuator
+      - selector
+      - navigator
+      - express_editor
+    segmentors:
+      - ascii_segmentor
+      - matcher
+      - abc_segmentor
+      - punct_segmentor
+      - fallback_segmentor
+    translators:
+      - punct_translator
+      - reverse_lookup_translator
+      - table_translator
+#+end_src
+
+- =recognizer= matches the input against =recognizer/patterns=, and
+  =matcher= turns a match into a tagged segment. That is how =z...=
+  becomes a =reverse_lookup= segment and =/zy= a =punct= segment.
+- =abc_segmentor= tags ordinary letter input =abc= for =table_translator=.
+- There is no =filters:= block. No simplifier, no uniquifier. The
+  output is already simplified Chinese, so there is no
+  =simplification= switch either.
+
+** speller
+#+begin_src yaml
+  speller:
+    delimiter: " ;'"
+    #max_code_length: 4
+#+end_src
+
+That is all. =max_code_length= is commented out, and =auto_select= and
+=auto_clear= are not set, so all three keep librime's defaults (no
+limit, off, off). In practice:
+
+- A 4th letter does not commit anything (no 顶字, dǐngzì). A 5th letter
+  keeps composing, and =table_translator= builds a sentence from the
+  pieces.
+- A unique 4-letter code still waits for Space or a number.
+
+=wubi_pinyin.schema.yaml= has the same line with the comment
+=# 四碼頂字上屏= ("4 codes push the character on screen"), which is
+what the setting would do if enabled.
+
+** translator
+#+begin_src yaml
+  translator:
+    dictionary: wubi86
+    enable_charset_filter: true
+    enable_sentence: true
+    enable_encoder: true
+    encode_commit_history: true
+    max_phrase_length: 4
+    disable_user_dict_for_patterns:
+      - "^z.*$"
+#+end_src
+
+| Option                           | Effect                                                                                   |
+|----------------------------------+------------------------------------------------------------------------------------------|
+| =enable_charset_filter: true=    | Hides rare CJK extension characters unless the =extended_charset= switch is on (增廣)    |
+| =enable_sentence: true=          | Input longer than one code is split into codes and joined into a sentence candidate      |
+| =enable_encoder: true=           | New words get codes from the =encoder= rules in the dict                                 |
+| =encode_commit_history: true=    | Characters committed one after another can become a new word                             |
+| =max_phrase_length: 4=           | Words made that way are at most 4 characters                                             |
+| =disable_user_dict_for_patterns= | Input starting with =z= never reads or writes the user dict                              |
+| =enable_user_dict= (not set)     | Default on. Picks are recorded in =wubi86.userdb=                                       |
+| =enable_completion= (not set)    | Default on. A partial code also shows longer matches, with the rest of the code as =~xx= |
+
+** Reverse lookup with z
+#+begin_src yaml
+  reverse_lookup:
+    dictionary: pinyin_simp
+    prefix: "z"
+    suffix: "'"
+    tips: 〔拼音〕
+
+  recognizer:
+    import_preset: default
+    patterns:
+      punct: '^/([0-9]0?|[A-Za-z]+)$'
+      reverse_lookup: "^z[a-z]*'?$"
+#+end_src
+
+Input that matches =^z[a-z]*'?$= becomes a =reverse_lookup= segment.
+=reverse_lookup_translator= strips the =z= prefix, looks up the rest
+in =pinyin_simp=, and for each result shows its Wubi codes as the
+comment. The codes come from =wubi86.reverse.bin=. All of a
+character's codes are listed, short codes included. The preedit shows
+the =〔拼音〕= tip. The optional =suffix= ='= ends the lookup.
+
+The =preedit_format= rules only change how =nv=, =lv=, =lue= and =jv=
+display (=nü=, =lüe=, =ju=).
+
+Since the prefix is one =z=, the pinyin after it must start right
+after it. =zhan= looks up =han=, not =zhan=. To look up 中 you type
+=zzhong=:
+
+#+begin_example
+  zzhong〔拼音〕
+  1. 中 k kh khk
+  2. 种 tkh tkhh
+  3. 重 tgj tgjf
+#+end_example
+
+The dict also has 677 rows whose code starts with =z=, and
+=table_translator= still sees =z= input. =zzpp= lists components (勹
+灬 冫 艹 ...) and =zzd= lists ⒈ ⒉ ⒊. The encoder's =exclude_patterns=
+keeps those rows out of new words.
+
+Note that the reverse lookup here goes through =recognizer= and
+=matcher=. =wubi_pinyin= and =wubi_trad= instead add
+=abc_segmentor/extra_tags: [reverse_lookup]= and use a backtick
+prefix.
+
+** Punctuation, key bindings, switches
+#+begin_src yaml
+  punctuator:
+    import_preset: symbols
+  key_binder:
+    import_preset: default
+#+end_src
+
+=symbols= extends the default punctuation with symbol lists behind
+=/=: =/zy= gives the zhuyin letters ㄅ ㄆ ㄇ ..., which the =punct=
+pattern above allows. =,= commits =，= and =.= commits =。=, unless a
+menu is open (then =.= pages down).
+
+=key_binder= gets the stock bindings from =default.yaml= (Emacs-style
+Ctrl keys while composing, =-= / ~=~ and =,= / =.= for paging,
+Ctrl+Shift+1 to 5 for schema and option toggles). Ctrl+Shift+4 toggles
+=simplification=, which wubi86 doesn't have, so it does nothing here.
+Ctrl+Shift+5 toggles =extended_charset=.
+
+#+begin_src yaml
+  switches:
+    - name: ascii_mode
+      reset: 0
+      states: [ 中文, 西文 ]
+    - name: full_shape
+      states: [ 半角, 全角 ]
+    - name: extended_charset
+      states: [ 常用, 增廣 ]
+    - name: ascii_punct
+      states: [ 。，, ．， ]
+#+end_src
+
+- =ascii_mode= always starts in Chinese (=reset: 0=). =ascii_composer=
+  takes its keys from =default.yaml=: =Shift_L= inline ASCII,
+  =Shift_R= commit the typed text, =Caps_Lock= clear.
+- =full_shape= (半角 bànjiǎo / 全角 quánjiǎo) has no =reset=, so it
+  takes the value saved in =user.yaml=. That file has
+  =full_shape: true= right now, because =terra_pinyin.custom.yaml=
+  resets it to 1. With that saved value, a digit typed outside a
+  composition comes out full-width (=１=). The fix is below.
+- =extended_charset= and =ascii_punct= are also in =save_options=.
+
+* The dictionary
+** Header and encoder
+#+begin_src yaml
+  name: wubi86
+  version: "0.7"
+  sort: by_weight
+  columns:
+    - text
+    - code
+    - weight
+    - stem
+  encoder:
+    exclude_patterns:
+      - '^z.*$'
+    rules:
+      - length_equal: 2
+        formula: "AaAbBaBb"
+      - length_equal: 3
+        formula: "AaBaCaCb"
+      - length_in_range: [4, 10]
+        formula: "AaBaCaZa"
+#+end_src
+
+- There is no =use_preset_vocabulary=. The word list and the weights
+  come from the table itself. The changelog at the top mentions Jidian
+  Wubi 6 and frequencies from Google, and the schema says the table
+  comes from ibus-table.
+- =sort: by_weight= orders candidates for one code by the third column.
+- The =encoder= rules are the word rules from [[*Words][Words]]. Rime uses them
+  for words it learns. The whole header, rules included, is also
+  stored in =wubi86.reverse.bin= (=strings= on the file shows it).
+
+** Rows and stems
+#+begin_example
+  工	a	99454797	aa
+  了	b	1477224452	bn
+  #子	b	1477224451
+  ...
+  中国	khlg	1220000000
+#+end_example
+
+Columns are text, code, weight, stem. Only 25 rows have a stem: the
+level 1 short codes. The stem tells the encoder which code to use for
+that character when building word codes, so 工 contributes =aa= and
+not =a=. Commented rows such as =#子 b= keep the key-name
+character out of the level 1 slot, so =b= gives 了 and not 子.
+
+** What deploy builds
+| File                    | Where on this machine                | Contents                                     |
+|-------------------------+--------------------------------------+----------------------------------------------|
+| =wubi86.table.bin=      | =/usr/share/rime-data/build/= (3.2M) | All codes and entries                        |
+| =wubi86.reverse.bin=    | =/usr/share/rime-data/build/= (1.1M) | Text to code, plus the dict header           |
+| =wubi86.prism.bin=      | Both build dirs (835k)               | Trie of accepted spellings                   |
+| =pinyin_simp.*.bin=     | =/usr/share/rime-data/build/=        | Used by the =z= lookup                       |
+
+The prism is rebuilt in the user =build/= because its checksum includes
+the compiled schema, and the compiled schema includes the patches from
+=default.custom.yaml=. See [[file:librime-internals.org][librime-internals.org]] for what each file
+holds and when it is rebuilt.
+
+** The user dictionary
+=wubi86.userdb/= is LevelDB, written on each commit and never by
+deploy. The text snapshot in =sync/<installation id>/wubi86.userdb.txt=
+shows what it holds now:
+
+#+begin_example
+  # Rime user dictionary
+  #@/db_name	wubi86
+  #@/tick	4
+  a 	工	c=1 d=1 t=4
+  nnnn 	已	c=1 d=1 t=4
+  o 	为	c=1 d=1 t=4
+  yge 	请	c=1 d=1 t=4
+#+end_example
+
+Each row is code, text, commit count (=c=), decayed weight (=d=) and
+the tick of the last use (=t=). Four commits so far. Sentences you
+commit go in too: in the test, committing the sentence 妇芭 from
+=vvac= made =vvac= show 妇芭 as a plain word the next time.
+
+* Typing in practice
+These were run against stock wubi86 with =page_size: 15=, which is what
+the next deploy here will give.
+
+- *Partial code.* =ic= shows 汉 first, then longer matches with the rest
+  of their code as a comment: =治 ~k=, =泽 ~f=, ... =汉字 ~pb=. All 15
+  slots fill.
+- *Full code.* =icpb= shows only 汉字. =khlg= shows 中国, 跨国, 跑车.
+  Space or =1= commits the first.
+- *A 4th letter doesn't commit.* =qqqq= shows 金 and waits. A 5th
+  letter =a= gives the preedit =qqqq a= and a sentence candidate
+  =金工 ☯= on top (the =☯= marks a sentence).
+- *Empty code.* There is no code =vvac= in the dict, but the menu isn't
+  empty. The sentence builder splits it as =vv ac= and offers 妇芭.
+  Space commits that. Return commits the letters =vvac=.
+- *Return.* With stock =express_editor= bindings, Return commits the
+  typed letters, not the candidate (=icpb= then Return gives =icpb=).
+  terra_pinyin and pinyin_tones rebind it; wubi86 doesn't.
+- *Unknown character.* Type =z= and its pinyin, read the code from the
+  comment, then learn it: =zzhong= shows =中 k kh khk=. Space commits
+  the character from the lookup too.
+- *Punctuation.* =,= gives =，=. =/zy= opens the zhuyin list.
+- *ASCII mode.* Tap left Shift to switch to 西文 and back. Ctrl+Shift+2
+  toggles it as well.
+
+* Customising it
+Patch the schema from =~/.local/share/fcitx5/rime/wubi86.custom.yaml=.
+Nothing under =/usr/share/rime-data/= needs to change. This example
+was tested in a scratch user dir:
+
+#+begin_src yaml
+  patch:
+    # 四码顶字: a 5th letter commits the first candidate of the first four
+    speller/max_code_length: 4
+    # commit a 4-letter code at once when it has exactly one candidate
+    speller/auto_select: true
+    # start half-width, whatever user.yaml saved
+    switches/@1/reset: 0
+    # Ctrl+1..5 for candidates 11-15, as in terra_pinyin
+    "engine/processors/@before 0": lua_processor@*select_extra
+    # Return picks the candidate, Shift+Return types the letters
+    editor/bindings:
+      Return: confirm
+      Shift+Return: commit_raw_input
+    # menu/page_size: 10    # only if wubi86 should differ from the global 15
+#+end_src
+
+With it, =qqqqa= commits 金 and leaves =a= composing, =icpb= commits
+汉字 without Space, and Ctrl+1 on =a= committed the 11th candidate
+(式). =switches/@1= is the second switch, =full_shape=.
+
+To mix in pinyin like =wubi_pinyin= does, so that pinyin works without
+the =z=, add:
+
+#+begin_src yaml
+    abc_segmentor/extra_tags:
+      - reverse_lookup
+#+end_src
+
+Every letter string then goes to both translators. =han= gives 虑
+(the Wubi code =han=) and then 汗 喊 含 ... from pinyin, each with its
+Wubi code. The cost is noise: pinyin abbreviations also match, so =kwu=
+lists 可恶 =skgo= and 刊物 =fjtr= under 只.
+
+Then deploy:
+
+#+begin_src bash
+  rime_deployer --build ~/.local/share/fcitx5/rime /usr/share/rime-data \
+    ~/.local/share/fcitx5/rime/build
+  fcitx5-remote -r
+#+end_src
+
+or use "Deploy" in the Rime tray menu.
+
+** Related schemas
+Both are installed in =/usr/share/rime-data/= and use the same
+=wubi86= dictionary.
+
+- =wubi_pinyin= (五笔·拼音): Wubi and pinyin mixed, using the
+  =extra_tags= line above. Lookup prefix is a backtick, and it has its
+  own prism (=prism: wubi_pinyin=).
+- =wubi_trad= (五筆·簡入繁出): type simplified Wubi codes, get
+  traditional characters. It adds =filters: [simplifier, uniquifier]=
+  with =opencc_config: s2t.json= and a =zh_trad= switch that starts on.
+  It doesn't set =enable_sentence= or =enable_encoder=.
+
+To use either, add it to =schema_list= in =default.custom.yaml= and
+deploy.
+
+* Troubleshooting
+- *wubi86 missing from the switcher.* Check =schema_list= in
+  =build/default.yaml=, not only =default.custom.yaml=. If it's missing
+  there, deploy.
+- *A patch has no effect.* Look at =build/wubi86.schema.yaml=. Its
+  =__build_info/timestamps= has a =wubi86.custom= entry, which is =0=
+  when no custom file was found. The patched keys should appear in the
+  body.
+- *Logs.* =rime_deployer= logs to =/tmp/rime.tools.<host>.<user>.log.INFO.*=
+  and =.WARNING.*=, with =/tmp/rime.tools.INFO= and
+  =/tmp/rime.tools.WARNING= pointing at the latest. The INFO log shows
+  each step for a schema:
+
+  #+begin_example
+    deployment_tasks.cc:199] schema: wubi86
+    auto_patch_config_plugin.cc:29] auto-patch wubi86.schema:/__patch: wubi86.custom:/patch?
+    config_compiler.cc:426] optional resource not loaded: wubi86.custom
+    table.cc:270] loading table file: /usr/share/rime-data/build/wubi86.table.bin
+    prism.cc:132] saving prism file: .../build/wubi86.prism.bin
+    deployment_tasks.cc:379] dictionary 'wubi86' is ready.
+  #+end_example
+
+  The only warning in the last log is a missing =grammar.yaml=, which
+  is harmless. The fcitx5 plugin uses the app name =rime.fcitx-rime=,
+  but there are no =rime.fcitx-rime.*= files in =/tmp= now, so I don't
+  know where its own log goes.
+- *Checking a code.* Grep the dict, matching the text column exactly:
+
+  #+begin_src bash
+    awk -F'\t' '$1=="汉"' /usr/share/rime-data/wubi86.dict.yaml
+  #+end_src
+
+
+** Testing without touching the real setup
+librime can run in a separate user dir with the shared data. The
+typing results above come from this program, built with
+=cc -o t t.c -lrime= and run as =./t ic icpb "qqqqa" "zzhong{space}"=.
+It deploys into its own =user/= dir and never reads
+=~/.local/share/fcitx5/rime/=.
+
+#+begin_src c
+  #include <stdio.h>
+  #include <rime_api.h>
+
+  int main(int argc, char **argv) {
+    RimeApi *api = rime_get_api();
+    RIME_STRUCT(RimeTraits, t);
+    t.shared_data_dir = "/usr/share/rime-data";
+    t.user_data_dir = "/tmp/wubi-test/user";  /* holds a default.custom.yaml */
+    t.log_dir = "/tmp/wubi-test/log";
+    t.app_name = "rime.wubitest";
+    api->setup(&t);
+    api->initialize(&t);
+    if (api->start_maintenance(True)) api->join_maintenance_thread();
+    RimeSessionId s = api->create_session();
+    api->select_schema(s, "wubi86");
+    for (int i = 1; i < argc; i++) {
+      api->simulate_key_sequence(s, argv[i]);
+      RIME_STRUCT(RimeCommit, c);
+      if (api->get_commit(s, &c)) { printf("commit: %s\n", c.text); api->free_commit(&c); }
+      RIME_STRUCT(RimeContext, ctx);
+      if (api->get_context(s, &ctx)) {
+        for (int j = 0; j < ctx.menu.num_candidates; j++)
+          printf("%d. %s %s\n", j + 1, ctx.menu.candidates[j].text,
+                 ctx.menu.candidates[j].comment ? ctx.menu.candidates[j].comment : "");
+        api->free_context(&ctx);
+      }
+      api->clear_composition(s);
+    }
+    api->destroy_session(s);
+    api->finalize();
+    return 0;
+  }
+#+end_src
+
+Key names in the sequence use braces: ={space}=, ={Return}=,
+={Control+1}=.
